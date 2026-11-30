@@ -25,7 +25,7 @@ from .cover import build_cover_svg_from_config
 from .images import collect_epub_image_opt_outs, process_epub_theme_images
 from .tokens import generate_epub_tokens_css, resolve_epub_palettes, rewrite_epub_pygments_css
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 logger = logging.getLogger(__name__)
 
@@ -153,9 +153,25 @@ def _finalize_epub_assets(app: Any) -> None:
     _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level)
 
 
+def _inherit_html_translation_handlers(app: Any) -> None:
+    """Fill missing 'epub' node handlers from 'html' when extensions register partial 'epub' nodes."""
+    if not _is_epub_builder(app):
+        return
+    registry = getattr(app, "registry", None)
+    th = getattr(registry, "translation_handlers", None)
+    if not isinstance(th, dict):
+        return
+    html_handlers = th.get("html")
+    epub_handlers = th.get("epub")
+    if isinstance(html_handlers, dict) and isinstance(epub_handlers, dict):
+        for node_name, pair in html_handlers.items():
+            epub_handlers.setdefault(node_name, pair)
+
+
 def _on_builder_inited(app: Any) -> None:
     if not _is_epub_builder(app):
         return
+    _inherit_html_translation_handlers(app)
     app.add_css_file("doxtr-epub-tokens.css", priority=150)
     app.add_css_file("doxtr-epub-core.css", priority=175)
 
@@ -219,6 +235,7 @@ def setup(app: Any) -> dict[str, Any]:
 
     app.add_html_theme("doxtr_epub_core", str(THEME_DIR))
     app.connect("builder-inited", _on_builder_inited)
+    app.connect("builder-inited", _inherit_html_translation_handlers, priority=950)
     app.connect("doctree-resolved", _on_doctree_resolved)
     app.connect("html-page-context", _inject_epub_page_context, priority=600)
 

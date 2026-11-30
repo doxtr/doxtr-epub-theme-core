@@ -2,6 +2,12 @@
 
 All notable changes to `doxtr-epub-theme-core` will be documented here.
 
+## [0.1.1] - 2026-11-30
+
+### Fixed
+
+- Inherit missing `'html'` node translation handlers into `'epub'` so third-party HTML extensions (such as `sphinx.ext.todo`, `sphinx_needs`, and diagram builders) render cleanly even when other extensions register explicit `'epub'` handlers.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

@@ -199,6 +199,7 @@ def _write_test_project(src: Path, *, scheme: str, embed_fonts: bool = False) ->
     )
     _make_sample_png(src / "static_logo.png", bg=(240, 240, 240, 255))
 
+    extra_exts = ""
     extra_fonts = ""
     if embed_fonts:
         from doxtr_theme_core import fonts as tc_fonts
@@ -208,33 +209,36 @@ def _write_test_project(src: Path, *, scheme: str, embed_fonts: bool = False) ->
         tc_fonts._fonts_processed = False
         register_font_family("DummySans", str(font_file.parent), font_file.name)
         extra_fonts = "doxtr_epub_embed_fonts = True\n"
+        extra_exts = ', "sphinx.ext.todo"'
 
     (src / "conf.py").write_text(
         f"""
 project = "Doxtr EPUB Sample"
 author = "Doxtr Team"
 release = "0.1.0"
-extensions = ["doxtr_epub_theme_core"]
+extensions = ["doxtr_epub_theme_core"{extra_exts}]
 epub_theme = "doxtr_epub_core"
 epub_basename = "sample"
+todo_include_todos = True
 doxtr_color_scheme = {scheme!r}
 {extra_fonts}
 """,
         encoding="utf-8",
     )
+    todo_block = "\n.. todo::\n\n   Verify todo_node handler inheritance in EPUB3.\n" if embed_fonts else ""
     (src / "index.rst").write_text(
-        """
+        f"""
 EPUB Core Guide
 ===============
 
 .. note::
 
    Accessibility and contrast matter in EPUB3 readers.
-
+{todo_block}
 .. code-block:: python
 
    def greet(name: str) -> str:
-       return f"Hello, {name}"
+       return f"Hello, {{name}}"
 
 .. image:: arch.png
    :alt: Architecture diagram
@@ -272,7 +276,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.1.0"
+    assert __version__ == "0.1.1"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -281,6 +285,14 @@ def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
         _write_test_project(src, scheme=scheme, embed_fonts=embed)
 
         app = Sphinx(str(src), str(src), str(out), str(dt), buildername="epub")
+        # Simulate another extension registering an explicit 'epub' node handler
+        app.registry.translation_handlers.setdefault("epub", {})["dummy_epub_only"] = (
+            lambda *_a: None,
+            lambda *_a: None,
+        )
+        from doxtr_epub_theme_core import _inherit_html_translation_handlers
+
+        _inherit_html_translation_handlers(app)
         try:
             app.build()
         finally:
