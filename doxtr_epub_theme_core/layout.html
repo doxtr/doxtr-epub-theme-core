@@ -1,0 +1,9 @@
+{# Sphinx XHTML layout template for doxtr-epub-theme-core #}
+{%- extends "epub/layout.html" %}
+
+{%- block extrahead %}
+  {{ super() }}
+  <meta name="color-scheme" content="{{ doxtr_epub_meta_color_scheme | default('light dark') }}" />
+{%- endblock %}
+
+{%- block body_tag %}<body class="{{ doxtr_epub_body_class | default('doxtr-scheme-auto') }}" data-theme="{{ doxtr_color_scheme | default('auto') }}">{% endblock %}

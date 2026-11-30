@@ -1,0 +1,219 @@
+/* doxtr-epub-theme-core base EPUB3 stylesheet */
+
+html,
+body {
+  background-color: #FFFFFF;
+  background-color: var(--dd-bg, #FFFFFF);
+  color: #0F172A;
+  color: var(--dd-text, #0F172A);
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: var(--dd-font-sans, system-ui, -apple-system, 'Segoe UI', sans-serif);
+  line-height: 1.6;
+  margin: 0;
+  padding: 0;
+}
+
+div.body {
+  background-color: transparent;
+  color: #0F172A;
+  color: var(--dd-text, #0F172A);
+  max-width: 100%;
+  padding: 0.75rem 1rem;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--dd-font-heading, var(--dd-font-sans, sans-serif));
+  color: #183060;
+  color: var(--dd-primary, #183060);
+  line-height: 1.25;
+  page-break-after: avoid;
+  break-after: avoid;
+}
+
+h1 {
+  font-size: 1.75em;
+  border-bottom: 2px solid #1E3A8A;
+  border-bottom: 2px solid var(--dd-accent, #1E3A8A);
+  padding-bottom: 0.25em;
+  margin-top: 0.5em;
+}
+
+h2 {
+  font-size: 1.38em;
+  color: #1E3A8A;
+  color: var(--dd-secondary, #1E3A8A);
+  border-bottom: 1px solid #CBD5E1;
+  border-bottom: 1px solid var(--dd-border, #CBD5E1);
+  padding-bottom: 0.15em;
+}
+
+a {
+  color: #183060;
+  color: var(--dd-link, var(--dd-secondary, #183060));
+  text-decoration: underline;
+}
+
+p, li, dd, td, th {
+  color: #0F172A;
+  color: var(--dd-text, #0F172A);
+}
+
+code, kbd, samp, pre, tt {
+  font-family: var(--dd-font-mono, ui-monospace, 'Cascadia Mono', monospace);
+}
+
+code.literal, span.pre {
+  background-color: #F8FAFC;
+  background-color: var(--dd-surface, #F8FAFC);
+  color: #0F172A;
+  color: var(--dd-text, #0F172A);
+  border: 1px solid #CBD5E1;
+  border: 1px solid var(--dd-border, #CBD5E1);
+  border-radius: 3px;
+  padding: 0.1em 0.3em;
+}
+
+div.highlight,
+pre {
+  background-color: #F8FAFC;
+  background-color: var(--dd-code-bg, var(--dd-surface, #F8FAFC));
+  color: #0F172A;
+  color: var(--dd-code-fg, var(--dd-text, #0F172A));
+  border: 1px solid #CBD5E1;
+  border: 1px solid var(--dd-border, #CBD5E1);
+  border-radius: 4px;
+  padding: 0.65em 0.8em;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+div.highlight pre {
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+
+div.admonition,
+div.seealso,
+aside.sidebar {
+  background-color: #F8FAFC;
+  background-color: var(--dd-surface, #F8FAFC);
+  color: #0F172A;
+  color: var(--dd-text, #0F172A);
+  border: 1px solid #CBD5E1;
+  border: 1px solid var(--dd-border, #CBD5E1);
+  border-left: 4px solid #183060;
+  border-left: 4px solid var(--dd-primary, #183060);
+  border-radius: 4px;
+  padding: 0.6em 0.9em;
+  margin: 1em 0;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+div.admonition p.admonition-title {
+  color: #183060;
+  color: var(--dd-primary, #183060);
+  font-weight: bold;
+  margin: 0 0 0.35em 0;
+}
+
+div.admonition.note {
+  border-left-color: var(--dd-info, #1E3A8A);
+}
+div.admonition.note p.admonition-title {
+  color: var(--dd-info, #1E3A8A);
+}
+
+div.admonition.tip,
+div.admonition.hint {
+  border-left-color: var(--dd-success, #15803D);
+}
+div.admonition.tip p.admonition-title,
+div.admonition.hint p.admonition-title {
+  color: var(--dd-success, #15803D);
+}
+
+div.admonition.warning,
+div.admonition.caution,
+div.admonition.attention {
+  border-left-color: var(--dd-warning, #B45309);
+}
+div.admonition.warning p.admonition-title,
+div.admonition.caution p.admonition-title,
+div.admonition.attention p.admonition-title {
+  color: var(--dd-warning, #B45309);
+}
+
+div.admonition.danger,
+div.admonition.error {
+  border-left-color: var(--dd-danger, #B91C1C);
+}
+div.admonition.danger p.admonition-title,
+div.admonition.error p.admonition-title {
+  color: var(--dd-danger, #B91C1C);
+}
+
+table.docutils {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1em 0;
+}
+
+table.docutils th,
+table.docutils td {
+  border: 1px solid #CBD5E1;
+  border: 1px solid var(--dd-border, #CBD5E1);
+  padding: 0.45em 0.6em;
+  text-align: left;
+  vertical-align: top;
+}
+
+table.docutils thead th {
+  background-color: #EEF2F7;
+  background-color: var(--dd-surface-alt, #EEF2F7);
+  color: #0F172A;
+  color: var(--dd-text, #0F172A);
+  font-weight: bold;
+}
+
+blockquote {
+  border-left: 3px solid #CBD5E1;
+  border-left: 3px solid var(--dd-border, #CBD5E1);
+  color: #475569;
+  color: var(--dd-text-muted, #475569);
+  margin: 0.9em 0;
+  padding: 0.25em 0 0.25em 0.9em;
+}
+
+img,
+svg {
+  max-width: 100%;
+  height: auto;
+}
+
+div.epub-cover {
+  text-align: center;
+  margin: 0;
+  padding: 0;
+}
+
+div.epub-cover img {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+/* Built-in stylebox helpers */
+.doxtr-stylebox {
+  background-color: var(--dd-surface, #F8FAFC);
+  color: var(--dd-text, #0F172A);
+  border: 1px solid var(--dd-border, #CBD5E1);
+  border-left: 4px solid var(--dd-primary, #183060);
+  border-radius: 4px;
+  padding: 0.65em 0.9em;
+  margin: 1em 0;
+}
