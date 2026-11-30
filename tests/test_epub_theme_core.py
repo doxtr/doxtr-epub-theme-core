@@ -276,7 +276,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.1.1"
+    assert __version__ == "0.2.0"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -340,3 +340,50 @@ def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
         else:
             assert "doxtr-scheme-light" in idx_xhtml
             assert "_images/arch-dark.png" not in archive
+
+
+def test_autoload_via_epub_theme_and_foreign_theme_guard(tmp_path: Path) -> None:
+    # 1) Zero-extension auto-loading via epub_theme
+    for idx, theme_name in enumerate(("doxtr_epub_core", "doxtr_epub_theme_core")):
+        src = tmp_path / f"auto_epub_{idx}"
+        out = tmp_path / f"out_auto_epub_{idx}"
+        src.mkdir()
+        (src / "conf.py").write_text(
+            f"""
+project = "Auto EPUB Core"
+extensions = []
+epub_theme = "{theme_name}"
+epub_basename = "auto_core"
+doxtr_color_scheme = "dark"
+doxtr_semantic_palette = {{"primary": "#0F766E", "dark": {{"primary": "#5EEAD4"}}}}
+""",
+            encoding="utf-8",
+        )
+        (src / "index.rst").write_text("EPUB Auto\n=========\n\nBody.\n", encoding="utf-8")
+        app = Sphinx(str(src), str(src), str(out), str(tmp_path / f"dt_auto_{idx}"), buildername="epub")
+        assert "doxtr_epub_theme_core" in app.extensions
+        app.build()
+        archive = _validate_epub_archive(out / "auto_core.epub")
+        tokens = archive["_static/doxtr-epub-tokens.css"].decode("utf-8").lower()
+        assert "#5eead4" in tokens
+        assert "doxtr-scheme-dark" in archive["index.xhtml"].decode("utf-8")
+
+    # 2) Mix-and-match: explicit foreign epub_theme="epub" stays untouched
+    src_f = tmp_path / "foreign_epub"
+    out_f = tmp_path / "out_foreign_epub"
+    src_f.mkdir()
+    (src_f / "conf.py").write_text(
+        """
+project = "Foreign EPUB"
+extensions = ["doxtr_epub_theme_core"]
+epub_theme = "epub"
+epub_basename = "foreign"
+""",
+        encoding="utf-8",
+    )
+    (src_f / "index.rst").write_text("Foreign\n=======\n\nBody.\n", encoding="utf-8")
+    app_f = Sphinx(str(src_f), str(src_f), str(out_f), str(tmp_path / "dt_foreign"), buildername="epub")
+    app_f.build()
+    archive_f = _validate_epub_archive(out_f / "foreign.epub")
+    assert "_static/doxtr-epub-tokens.css" not in archive_f
+    assert "_static/doxtr-epub-core.css" not in archive_f

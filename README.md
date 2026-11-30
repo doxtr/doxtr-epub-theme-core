@@ -18,7 +18,35 @@ pip install doxtr-epub-theme-core
 
 ## Usage
 
+### Auto-Loading via `epub_theme` (No `extensions` Entry Needed)
+
+```python
+# conf.py
+epub_theme = "doxtr_epub_core"  # or "doxtr_epub_theme_core"
+```
+
+### Explicit Extension or Multi-Format Suite
+
 ```python
 extensions = ["doxtr_epub_theme_core"]
 epub_theme = "doxtr_epub_core"
+```
+
+## Mixing & Matching Themes per Format
+
+Pair `doxtr_epub_core` EPUB output with another HTML or PDF theme (or keep Sphinx's default `epub_theme = "epub"` when using `doxtr_theme_*`):
+
+```python
+extensions = ["doxtr_pdf_theme_aubergine"]
+html_theme = "pydata_sphinx_theme"
+epub_theme = "doxtr_epub_core"
+```
+
+## Sharing One Color Theme Across Different Layout Themes
+
+Set `doxtr_semantic_palette` (or load a brand extension like `doxtr_theme_aubergine`) alongside `epub_theme = "doxtr_epub_core"` so HTML, PDF, and EPUB share the same palette across different layouts:
+
+```python
+extensions = ["doxtr_theme_aubergine"]
+epub_theme = "doxtr_epub_core"  # Core EPUB layout styled with Aubergine colors
 ```

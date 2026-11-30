@@ -25,7 +25,7 @@ from .cover import build_cover_svg_from_config
 from .images import collect_epub_image_opt_outs, process_epub_theme_images
 from .tokens import generate_epub_tokens_css, resolve_epub_palettes, rewrite_epub_pygments_css
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +39,13 @@ def _is_epub_builder(app: Any) -> bool:
     builder = getattr(app, "builder", None)
     if builder is None:
         return False
-    return str(getattr(builder, "name", "") or "").lower().startswith("epub")
+    if not str(getattr(builder, "name", "") or "").lower().startswith("epub"):
+        return False
+    theme = getattr(builder, "theme", None)
+    if theme is not None and hasattr(theme, "get_theme_dirs"):
+        dirs = {Path(str(d)).resolve() for d in theme.get_theme_dirs()}
+        return THEME_DIR.resolve() in dirs
+    return True
 
 
 def _write_cover_svg(app: Any, light_palette: dict[str, str], dark_palette: dict[str, str], scheme: str, wcag_level: float) -> None:
@@ -234,6 +240,7 @@ def setup(app: Any) -> dict[str, Any]:
     add_config_value_if_missing(app, "doxtr_epub_cover_style", {}, "env")
 
     app.add_html_theme("doxtr_epub_core", str(THEME_DIR))
+    app.add_html_theme("doxtr_epub_theme_core", str(THEME_DIR))
     app.connect("builder-inited", _on_builder_inited)
     app.connect("builder-inited", _inherit_html_translation_handlers, priority=950)
     app.connect("doctree-resolved", _on_doctree_resolved)

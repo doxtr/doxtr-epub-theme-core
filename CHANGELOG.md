@@ -2,6 +2,14 @@
 
 All notable changes to `doxtr-epub-theme-core` will be documented here.
 
+## [0.2.0] - 2026-11-30
+
+### Added
+
+- Auto-loading support via ``epub_theme = "doxtr_epub_core"`` / ``"doxtr_epub_theme_core"`` with zero ``extensions`` entries required.
+- Active-theme directory isolation guard in ``_is_epub_builder()`` so foreign EPUB themes do not inherit Core EPUB CSS or cover assets.
+- Mix-and-match and shared-palette usage documentation in ``README.md`` and require ``doxtr-theme-core>=0.3.0``.
+
 ## [0.1.1] - 2026-11-30
 
 ### Fixed
