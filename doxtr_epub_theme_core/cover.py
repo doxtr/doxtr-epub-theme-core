@@ -37,7 +37,15 @@ def _encode_png_data_uri(icon_path: Path | None) -> str:
     if icon_path is None or not icon_path.is_file():
         return ""
     suffix = icon_path.suffix.lower()
-    mime = "image/png" if suffix == ".png" else "image/jpeg" if suffix in {".jpg", ".jpeg"} else ""
+    mime = (
+        "image/png"
+        if suffix == ".png"
+        else (
+            "image/jpeg"
+            if suffix in {".jpg", ".jpeg"}
+            else ("image/svg+xml" if suffix == ".svg" else "")
+        )
+    )
     if not mime:
         return ""
     payload = base64.b64encode(icon_path.read_bytes()).decode("ascii")
@@ -55,6 +63,9 @@ def generate_epub_cover_svg(
     accent_color: str = "#78D8F0",
     title_color: str = "#FFFFFF",
     muted_color: str = "#CBD5E1",
+    heading_font: str = "sans-serif",
+    body_font: str = "sans-serif",
+    mono_font: str = "monospace",
     icon_path: Path | None = None,
     wcag_level: float = 4.5,
 ) -> str:
@@ -79,20 +90,23 @@ def generate_epub_cover_svg(
         except FileNotFoundError:
             resolved_icon = None
     icon_uri = _encode_png_data_uri(resolved_icon)
+    heading_attr = html.escape(heading_font or "sans-serif", quote=True)
+    body_attr = html.escape(body_font or "sans-serif", quote=True)
+    mono_attr = html.escape(mono_font or "monospace", quote=True)
 
     title_lines = _wrap_text(title or "Documentation", max_chars=22, max_lines=4)
     title_start_y = 320
     line_step = 54
     title_tspans = "\n".join(
         f'    <text x="56" y="{title_start_y + idx * line_step}" '
-        f'font-family="sans-serif" font-size="42" font-weight="700" '
+        f'font-family="{heading_attr}" font-size="42" font-weight="700" '
         f'fill="{safe_title_color}">{html.escape(line, quote=True)}</text>'
         for idx, line in enumerate(title_lines)
     )
 
     sub_y = title_start_y + len(title_lines) * line_step + 24
     sub_el = (
-        f'  <text x="56" y="{sub_y}" font-family="sans-serif" font-size="22" font-weight="500" '
+        f'  <text x="56" y="{sub_y}" font-family="{heading_attr}" font-size="22" font-weight="500" '
         f'fill="{safe_sub_color}">{html.escape(subtitle, quote=True)}</text>'
         if subtitle.strip()
         else ""
@@ -104,13 +118,13 @@ def generate_epub_cover_svg(
         else ""
     )
     author_el = (
-        f'  <text x="56" y="796" font-family="sans-serif" font-size="20" font-weight="600" '
+        f'  <text x="56" y="796" font-family="{body_attr}" font-size="20" font-weight="600" '
         f'fill="{safe_title_color}">{html.escape(author, quote=True)}</text>'
         if author.strip()
         else ""
     )
     ver_el = (
-        f'  <text x="56" y="832" font-family="monospace" font-size="16" '
+        f'  <text x="56" y="832" font-family="{mono_attr}" font-size="16" '
         f'fill="{safe_muted_color}">{html.escape(version, quote=True)}</text>'
         if version.strip()
         else ""
@@ -141,23 +155,37 @@ def build_cover_svg_from_config(
     scheme: str = "auto",
     icon_path: Path | None = None,
     wcag_level: float = 4.5,
+    spec: Any = None,
 ) -> str:
     """Create SVG cover markup from Sphinx config + resolved brand palettes."""
+    if spec is None:
+        from doxtr_theme_core import get_active_theme
+
+        spec = get_active_theme(config)
+
     custom_style = dict(getattr(config, "doxtr_epub_cover_style", None) or {})
     use_dark = scheme == "dark"
     base = dark_palette if use_dark else light_palette
+    is_non_core = spec is not None and getattr(spec, "name", "core") != "core"
 
-    bg = str(custom_style.get("background_color") or ("#141A29" if not use_dark else base.get("page", "#1A1721")))
+    default_bg = base.get("page", "#1A1721") if use_dark else (base.get("primary", "#141A29") if is_non_core else "#141A29")
+    bg = str(custom_style.get("background_color") or default_bg)
     surface = str(custom_style.get("surface_color") or base.get("surface", "#24304A"))
     accent = str(custom_style.get("accent_color") or base.get("accent") or base.get("primary") or "#78D8F0")
-    title_col = str(custom_style.get("title_color") or "#FFFFFF")
+    title_col = str(custom_style.get("title_color") or (base.get("text") if (use_dark or is_non_core) else "#FFFFFF") or "#FFFFFF")
     muted_col = str(custom_style.get("muted_color") or base.get("text_muted") or "#CBD5E1")
 
     project = str(getattr(config, "project", "") or "Documentation")
     author = str(getattr(config, "author", "") or "")
     rel = str(getattr(config, "release", "") or getattr(config, "version", "") or "")
     version_label = f"Release {rel}" if rel else ""
-    subtitle = str(custom_style.get("subtitle") or "")
+    brand_tagline = str(getattr(getattr(spec, "branding", None), "tagline", "") or "")
+    subtitle = str(custom_style.get("subtitle") or brand_tagline or "")
+
+    fonts = getattr(spec, "fonts", None)
+    heading_font = str(getattr(fonts, "css_heading_stack", None) or getattr(fonts, "sans_font", None) or "sans-serif")
+    body_font = str(getattr(fonts, "css_body_stack", None) or getattr(fonts, "main_font", None) or "sans-serif")
+    mono_font = str(getattr(fonts, "css_mono_stack", None) or getattr(fonts, "mono_font", None) or "monospace")
 
     return generate_epub_cover_svg(
         title=project,
@@ -169,6 +197,9 @@ def build_cover_svg_from_config(
         accent_color=accent,
         title_color=title_col,
         muted_color=muted_col,
+        heading_font=heading_font,
+        body_font=body_font,
+        mono_font=mono_font,
         icon_path=icon_path,
         wcag_level=wcag_level,
     )

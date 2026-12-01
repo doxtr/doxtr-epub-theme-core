@@ -181,6 +181,16 @@ table.docutils thead th {
   font-weight: bold;
 }
 
+table.docutils thead th p,
+table.docutils thead th a {
+  color: inherit;
+  margin: 0;
+}
+
+table.docutils td p {
+  margin: 0;
+}
+
 blockquote {
   border-left: 3px solid #CBD5E1;
   border-left: 3px solid var(--dd-border, #CBD5E1);

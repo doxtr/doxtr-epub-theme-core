@@ -6,26 +6,31 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from sphinx.highlighting import PygmentsBridge
 from sphinx.util import logging
 
 from doxtr_theme_core import (
     DEFAULT_CORE_THEME_SPEC,
     add_config_value_if_missing,
-    fonts as _tc_fonts,
+    collect_font_files,
+    collect_theme_fonts,
+    deep_update,
     generate_css_font_faces,
     get_active_theme,
     get_default_icon_path,
-    get_registered_fonts,
-    process_user_font_config,
     register_renderer,
 )
-from doxtr_theme_core.fonts import collect_font_files
 
 from .cover import build_cover_svg_from_config
 from .images import collect_epub_image_opt_outs, process_epub_theme_images
-from .tokens import generate_epub_tokens_css, resolve_epub_palettes, rewrite_epub_pygments_css
+from .tokens import (
+    generate_epub_needs_css,
+    generate_epub_tokens_css,
+    resolve_epub_palettes,
+    rewrite_epub_pygments_css,
+)
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +53,51 @@ def _is_epub_builder(app: Any) -> bool:
     return True
 
 
-def _write_cover_svg(app: Any, light_palette: dict[str, str], dark_palette: dict[str, str], scheme: str, wcag_level: float) -> None:
+def _has_sphinx_needs(app: Any) -> bool:
+    exts = set((getattr(app, "extensions", None) or {}).keys())
+    cfg_exts = getattr(getattr(app, "config", None), "extensions", None) or ()
+    exts.update(str(e) for e in cfg_exts)
+    return bool({"sphinx_needs", "sphinxcontrib.needs"} & exts)
+
+
+def _resolve_brand_cover_icon(app: Any, spec: Any, scheme: str) -> Path | None:
+    branding = getattr(spec, "branding", None)
+    candidates: list[str] = []
+    if branding is not None:
+        if scheme == "dark":
+            if getattr(branding, "logo_dark", ""):
+                candidates.append(str(branding.logo_dark))
+            if getattr(branding, "logo_light", ""):
+                candidates.append(str(branding.logo_light))
+        else:
+            if getattr(branding, "logo_light", ""):
+                candidates.append(str(branding.logo_light))
+            if getattr(branding, "logo_dark", ""):
+                candidates.append(str(branding.logo_dark))
+
+    confdir = Path(str(getattr(app, "confdir", "") or "."))
+    for raw in candidates:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = confdir / p
+        if p.is_file():
+            return p
+
+    try:
+        return get_default_icon_path()
+    except FileNotFoundError:
+        return None
+
+
+def _write_cover_svg(
+    app: Any,
+    light_palette: dict[str, str],
+    dark_palette: dict[str, str],
+    scheme: str,
+    wcag_level: float,
+    *,
+    spec: Any = None,
+) -> None:
     if not getattr(app.config, "doxtr_epub_auto_cover", True):
         return
     if not getattr(app, "_doxtr_epub_owns_cover", False):
@@ -56,17 +105,17 @@ def _write_cover_svg(app: Any, light_palette: dict[str, str], dark_palette: dict
     outdir = Path(app.outdir)
     static_dir = outdir / "_static"
     static_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        default_icon = get_default_icon_path()
-    except FileNotFoundError:
-        default_icon = None
+    if spec is None:
+        spec = get_active_theme(app.config) or DEFAULT_CORE_THEME_SPEC
+    cover_icon = _resolve_brand_cover_icon(app, spec, scheme)
     svg_text = build_cover_svg_from_config(
         app.config,
         light_palette,
         dark_palette,
         scheme=scheme,
-        icon_path=default_icon,
+        icon_path=cover_icon,
         wcag_level=wcag_level,
+        spec=spec,
     )
     (static_dir / "doxtr-epub-cover.svg").write_text(svg_text, encoding="utf-8")
 
@@ -83,13 +132,9 @@ def _finalize_epub_assets(app: Any) -> None:
 
     font_faces_css = ""
     if getattr(app.config, "doxtr_epub_embed_fonts", False):
-        if getattr(app.config, "doxtr_fonts", None):
-            process_user_font_config(app.config.doxtr_fonts, str(app.confdir))
-        registered = list(get_registered_fonts())
-        seen_names = {entry.get("name") for entry in registered}
-        for api_entry in getattr(_tc_fonts, "_api_font_registrations", ()):
-            if api_entry.get("name") not in seen_names:
-                registered.append(api_entry)
+        registered = collect_theme_fonts(
+            app.config, confdir=getattr(app, "confdir", None), spec=spec
+        )
         font_files = [
             Path(f)
             for f in collect_font_files(registered)
@@ -110,9 +155,14 @@ def _finalize_epub_assets(app: Any) -> None:
         css_body_stack=fonts.css_body_stack,
         css_heading_stack=fonts.css_heading_stack,
         css_mono_stack=fonts.css_mono_stack,
+        heading_fonts=getattr(fonts, "heading_fonts", None) or None,
         font_faces_css=font_faces_css,
     )
     (static_dir / "doxtr-epub-tokens.css").write_text(tokens_css, encoding="utf-8")
+
+    if _has_sphinx_needs(app):
+        needs_css = generate_epub_needs_css(light_pal, dark_pal, scheme=scheme)
+        (static_dir / "doxtr-epub-needs.css").write_text(needs_css, encoding="utf-8")
 
     pyg_wcag = float(getattr(app.config, "doxtr_pygments_wcag_level", None) or wcag_level)
     pyg_light_path = static_dir / "pygments.css"
@@ -156,7 +206,7 @@ def _finalize_epub_assets(app: Any) -> None:
             )
 
     process_epub_theme_images(app, dark_pal, scheme=scheme)
-    _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level)
+    _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level, spec=spec)
 
 
 def _inherit_html_translation_handlers(app: Any) -> None:
@@ -174,20 +224,73 @@ def _inherit_html_translation_handlers(app: Any) -> None:
             epub_handlers.setdefault(node_name, pair)
 
 
+_EPUB_OPTION_CONFIG_MAP: dict[str, str] = {
+    "embed_fonts": "doxtr_epub_embed_fonts",
+    "auto_cover": "doxtr_epub_auto_cover",
+    "dark_images": "doxtr_epub_dark_images",
+    "image_brightness_threshold": "doxtr_epub_dark_image_brightness_threshold",
+}
+
+
+def _on_config_inited_epub_core(app: Any, config: Any) -> None:
+    """Propagate ``ThemeSpec.epub_options`` into EPUB config without clobbering user settings."""
+    spec = get_active_theme(config) or DEFAULT_CORE_THEME_SPEC
+    opts = dict(getattr(spec, "epub_options", None) or {})
+    if not opts:
+        return
+    raw_cfg = getattr(config, "_raw_config", None) or {}
+    overrides = getattr(config, "_overrides", None) or {}
+    for opt_key, cfg_key in _EPUB_OPTION_CONFIG_MAP.items():
+        if opt_key in opts and cfg_key not in raw_cfg and cfg_key not in overrides:
+            setattr(config, cfg_key, opts[opt_key])
+    if isinstance(opts.get("cover_style"), dict):
+        existing_cs = dict(getattr(config, "doxtr_epub_cover_style", None) or {})
+        config.doxtr_epub_cover_style = deep_update(dict(opts["cover_style"]), existing_cs)
+
+
 def _on_builder_inited(app: Any) -> None:
     if not _is_epub_builder(app):
         return
     _inherit_html_translation_handlers(app)
     app.add_css_file("doxtr-epub-tokens.css", priority=150)
     app.add_css_file("doxtr-epub-core.css", priority=175)
+    if _has_sphinx_needs(app):
+        app.add_css_file("doxtr-epub-needs.css", priority=850)
+
+    spec, light_pal, dark_pal, wcag_level, _, scheme = resolve_epub_palettes(app.config)
+    raw_cfg = getattr(app.config, "_raw_config", None) or {}
+    overrides = getattr(app.config, "_overrides", None) or {}
+    if scheme == "dark":
+        if (
+            getattr(spec, "pygments_dark_style", None)
+            and "pygments_style" not in raw_cfg
+            and "pygments_style" not in overrides
+            and "pygments_dark_style" not in raw_cfg
+            and "pygments_dark_style" not in overrides
+        ):
+            app.builder.highlighter = PygmentsBridge("html", spec.pygments_dark_style)
+            app.builder.dark_highlighter = PygmentsBridge("html", spec.pygments_dark_style)
+    else:
+        if (
+            getattr(spec, "pygments_style", None)
+            and "pygments_style" not in raw_cfg
+            and "pygments_style" not in overrides
+        ):
+            app.config.pygments_style = spec.pygments_style
+            app.builder.highlighter = PygmentsBridge("html", spec.pygments_style)
+        if (
+            getattr(spec, "pygments_dark_style", None)
+            and "pygments_dark_style" not in raw_cfg
+            and "pygments_dark_style" not in overrides
+        ):
+            app.builder.dark_highlighter = PygmentsBridge("html", spec.pygments_dark_style)
 
     # Wire auto-cover before gen_additional_pages if user didn't configure epub_cover
     app._doxtr_epub_owns_cover = False
     if getattr(app.config, "doxtr_epub_auto_cover", True) and not getattr(app.config, "epub_cover", None):
         app._doxtr_epub_owns_cover = True
         app.config.epub_cover = ("_static/doxtr-epub-cover.svg", "epub-cover.html")
-        _, light_pal, dark_pal, wcag_level, _, scheme = resolve_epub_palettes(app.config)
-        _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level)
+        _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level, spec=spec)
 
     builder = app.builder
     if not getattr(builder, "_doxtr_epub_wrapped_finish", False):
@@ -241,6 +344,7 @@ def setup(app: Any) -> dict[str, Any]:
 
     app.add_html_theme("doxtr_epub_core", str(THEME_DIR))
     app.add_html_theme("doxtr_epub_theme_core", str(THEME_DIR))
+    app.connect("config-inited", _on_config_inited_epub_core, priority=820)
     app.connect("builder-inited", _on_builder_inited)
     app.connect("builder-inited", _inherit_html_translation_handlers, priority=950)
     app.connect("doctree-resolved", _on_doctree_resolved)

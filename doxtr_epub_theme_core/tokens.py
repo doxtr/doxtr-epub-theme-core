@@ -10,6 +10,7 @@ from doxtr_theme_core import (
     DOXTR_SEMANTIC_PALETTE,
     DOXTR_SEMANTIC_PALETTE_DARK_DEFAULTS,
     compute_dark_palette,
+    compute_tinted_surface,
     deep_update,
     enforce_pygments_css_wcag,
     ensure_palette_wcag,
@@ -105,6 +106,18 @@ def _normalize_mode_palette(
     )
     checked["code_bg"] = code_bg
     checked["code_fg"] = code_fg
+    checked["on_primary"] = _ensure_fg(
+        page_bg,
+        str(checked["primary"]),
+        page_bg if is_dark else "#FFFFFF",
+        wcag_level=wcag_level,
+        color_debug=color_debug,
+    )
+    row_fgs = (str(checked["text"]), str(checked["link"]))
+    for tone in ("success", "danger", "warning", "info"):
+        checked[f"tint_{tone}"] = compute_tinted_surface(
+            str(checked[tone]), page_bg, row_fgs, wcag_level=wcag_level
+        )
     return {k: str(v) for k, v in checked.items()}
 
 
@@ -134,7 +147,9 @@ def resolve_epub_palettes(
         strategy=strategy,
     )
 
-    wcag_level = float(getattr(config, "doxtr_wcag_level", None) or 4.5)
+    wcag_level = float(
+        getattr(config, "doxtr_wcag_level", None) or getattr(spec, "wcag_level", 4.5) or 4.5
+    )
     wcag_debug = bool(getattr(config, "doxtr_wcag_color_debug", False))
 
     light_checked = _normalize_mode_palette(
@@ -155,15 +170,55 @@ def resolve_epub_palettes(
     return spec, light_checked, dark_checked, wcag_level, wcag_debug, scheme
 
 
+_STANDARD_EPUB_PALETTE_KEYS: frozenset[str] = frozenset(
+    {
+        "primary",
+        "on_primary",
+        "secondary",
+        "accent",
+        "info",
+        "success",
+        "warning",
+        "danger",
+        "tint_success",
+        "tint_danger",
+        "tint_warning",
+        "tint_info",
+        "page",
+        "text",
+        "text_muted",
+        "surface",
+        "surface_alt",
+        "border",
+        "code_bg",
+        "code_fg",
+        "link",
+        "dark",
+    }
+)
+
+
+def _format_css_font_stack(family_or_stack: str, fallback_stack: str) -> str:
+    val = family_or_stack.strip()
+    if "," in val or "'" in val or '"' in val:
+        return val
+    return f"'{val}', {fallback_stack}"
+
+
 def _css_vars_block(pal: dict[str, str]) -> str:
-    pairs = (
+    pairs = [
         ("primary", pal["primary"]),
+        ("on-primary", pal["on_primary"]),
         ("secondary", pal["secondary"]),
         ("accent", pal["accent"]),
         ("info", pal["info"]),
         ("success", pal["success"]),
         ("warning", pal["warning"]),
         ("danger", pal["danger"]),
+        ("tint-success", pal["tint_success"]),
+        ("tint-danger", pal["tint_danger"]),
+        ("tint-warning", pal["tint_warning"]),
+        ("tint-info", pal["tint_info"]),
         ("bg", pal["page"]),
         ("text", pal["text"]),
         ("text-muted", pal["text_muted"]),
@@ -173,7 +228,16 @@ def _css_vars_block(pal: dict[str, str]) -> str:
         ("code-bg", pal["code_bg"]),
         ("code-fg", pal["code_fg"]),
         ("link", pal["link"]),
-    )
+    ]
+    seen_names = {name for name, _ in pairs}
+    for extra_key in sorted(set(pal) - _STANDARD_EPUB_PALETTE_KEYS):
+        raw_val = pal.get(extra_key)
+        if not isinstance(raw_val, str) or not raw_val.strip().startswith("#"):
+            continue
+        css_key = re.sub(r"[^a-z0-9]+", "-", str(extra_key).lower()).strip("-")
+        if css_key and css_key not in seen_names:
+            pairs.append((css_key, raw_val.strip()))
+            seen_names.add(css_key)
     return "\n".join(f"  --dd-{name}: {val};" for name, val in pairs)
 
 
@@ -185,14 +249,24 @@ def generate_epub_tokens_css(
     css_body_stack: str = "system-ui, -apple-system, 'Segoe UI', sans-serif",
     css_heading_stack: str = "system-ui, -apple-system, 'Segoe UI', sans-serif",
     css_mono_stack: str = "ui-monospace, 'Cascadia Mono', monospace",
+    heading_fonts: dict[str, str] | None = None,
     font_faces_css: str = "",
 ) -> str:
     """Emit EPUB3-compatible hex CSS custom properties (no light-dark/color-mix/:has)."""
     mode = scheme.lower() if scheme in {"light", "dark", "auto"} else "auto"
+    heading_font_lines = []
+    for lvl, fam in sorted((heading_fonts or {}).items()):
+        if isinstance(fam, str) and fam.strip():
+            safe_lvl = re.sub(r"[^a-z0-9]+", "-", str(lvl).lower()).strip("-")
+            if safe_lvl:
+                heading_font_lines.append(
+                    f"  --dd-font-heading-{safe_lvl}: {_format_css_font_stack(fam, css_heading_stack)};"
+                )
+    heading_font_extra = ("\n" + "\n".join(heading_font_lines)) if heading_font_lines else ""
     font_vars = (
         f"  --dd-font-sans: {css_body_stack};\n"
         f"  --dd-font-heading: {css_heading_stack};\n"
-        f"  --dd-font-mono: {css_mono_stack};"
+        f"  --dd-font-mono: {css_mono_stack};{heading_font_extra}"
     )
     light_vars = _css_vars_block(light_palette)
     dark_vars = _css_vars_block(dark_palette)
@@ -317,3 +391,251 @@ def rewrite_epub_pygments_css(
         return f"{match.group(1)}{fallback_body}{body}}}"
 
     return _RE_HIGHLIGHT_RULE.sub(_patch_highlight, rewritten, count=1)
+
+
+def _sn_vars_declarations(p: dict[str, str]) -> str:
+    entries = [
+        ("--sn-color-bg-gray", f"var(--dd-surface-alt, {p['surface_alt']})"),
+        ("--sn-color-bg-lightgray", f"var(--dd-surface, {p['surface']})"),
+        ("--sn-color-bg-green", f"var(--dd-tint-success, {p['tint_success']})"),
+        ("--sn-color-bg-red", f"var(--dd-tint-danger, {p['tint_danger']})"),
+        ("--sn-color-bg-yellow", f"var(--dd-tint-warning, {p['tint_warning']})"),
+        ("--sn-color-bg-blue", f"var(--dd-tint-info, {p['tint_info']})"),
+        ("--sn-color-border-lightgray", f"var(--dd-border, {p['border']})"),
+        ("--sn-color-border-green", f"var(--dd-success, {p['success']})"),
+        ("--sn-color-border-red", f"var(--dd-danger, {p['danger']})"),
+        ("--sn-color-border-yellow", f"var(--dd-warning, {p['warning']})"),
+        ("--sn-color-border-blue", f"var(--dd-info, {p['info']})"),
+        ("--sn-color-bar-green", f"var(--dd-success, {p['success']})"),
+        ("--sn-color-bar-red", f"var(--dd-danger, {p['danger']})"),
+        ("--sn-color-bar-yellow", f"var(--dd-warning, {p['warning']})"),
+        ("--sn-color-bar-orange", f"var(--dd-accent, {p['accent']})"),
+        ("--sn-color-bar-blue", f"var(--dd-info, {p['info']})"),
+        ("--sn-color-need-border", f"var(--dd-border, {p['border']})"),
+        ("--sn-color-need-row-border", f"var(--dd-border, {p['border']})"),
+        ("--sn-color-need-bg", f"var(--dd-surface, {p['surface']})"),
+        ("--sn-color-need-bg-head", f"var(--dd-surface-alt, {p['surface_alt']})"),
+        ("--sn-color-complete-bg-head", f"var(--dd-surface-alt, {p['surface_alt']})"),
+        ("--sn-color-complete-bg-foot", f"var(--dd-surface-alt, {p['surface_alt']})"),
+        ("--sn-color-table-label", f"var(--dd-text, {p['text']})"),
+        ("--sn-color-table-btn-border", f"var(--dd-border, {p['border']})"),
+        ("--sn-color-table-popover-bg", f"var(--dd-surface, {p['surface']})"),
+        ("--sn-color-table-popover-fg", f"var(--dd-text, {p['text']})"),
+        ("--sn-color-debug-btn-border", f"var(--dd-border, {p['border']})"),
+        ("--sn-color-debug-btn-on-text", f"var(--dd-danger, {p['danger']})"),
+        ("--sn-color-debug-btn-off-text", f"var(--dd-info, {p['info']})"),
+        ("--sn-color-forbidden-dead-link", f"var(--dd-danger, {p['danger']})"),
+    ]
+    return "\n".join(f"  {k}: {v};" for k, v in entries)
+
+
+def _epub_needs_mode_rules(p: dict[str, str], *, selector_prefix: str = "") -> str:
+    pref = f"{selector_prefix} " if selector_prefix else ""
+
+    def _s(selector: str) -> str:
+        return ",\n".join(f"{pref}{part.strip()}" for part in selector.split(","))
+
+    return f"""{_s('div.needstable')} {{
+  --needstable-label-color: var(--dd-text, {p['text']});
+  --needstable-border-color: var(--dd-border, {p['border']});
+  --needstable-focus-color: var(--dd-accent, {p['accent']});
+  --needstable-popover-bg: var(--dd-surface, {p['surface']});
+  --needstable-popover-color: var(--dd-text, {p['text']});
+  --needstable-hover-bg: var(--dd-surface-alt, {p['surface_alt']});
+  --needstable-current-bg: var(--dd-primary, {p['primary']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('div.needstable div.needstable-controls, div.needstable div.needstable-footer')} {{
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('div.needstable input.needstable-search-input, div.needstable select.needstable-page-size-select, div.needstable button.needstable-button, div.needstable button.needstable-page, div.needstable details.needstable-columns > summary')} {{
+  background-color: {p['surface']};
+  background-color: var(--dd-surface, {p['surface']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+  border: 1px solid {p['border']};
+  border: 1px solid var(--dd-border, {p['border']});
+}}
+
+{_s('div.needstable button.needstable-page[aria-current="page"]')} {{
+  background-color: {p['primary']};
+  background-color: var(--dd-primary, {p['primary']});
+  color: {p['on_primary']};
+  color: var(--dd-on-primary, {p['on_primary']});
+  border-color: {p['primary']};
+  border-color: var(--dd-primary, {p['primary']});
+}}
+
+{_s('div.needstable div.needstable-columns-list')} {{
+  background-color: {p['surface']};
+  background-color: var(--dd-surface, {p['surface']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+  border-color: {p['border']};
+  border-color: var(--dd-border, {p['border']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE, table.NEEDS_DATATABLES.NEEDS_DATATABLES')} {{
+  width: 100%;
+  border-collapse: collapse;
+  background-color: {p['page']};
+  background-color: var(--dd-bg, {p['page']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE thead th p, table.NEEDS_DATATABLES.NEEDS_DATATABLES thead th p, table.NEEDS_TABLE.NEEDS_TABLE thead th a, table.NEEDS_DATATABLES.NEEDS_DATATABLES thead th a')} {{
+  color: inherit;
+  margin: 0;
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tbody td, table.NEEDS_DATATABLES.NEEDS_DATATABLES tbody td')} {{
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+  border-color: {p['border']};
+  border-color: var(--dd-border, {p['border']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tbody td p, table.NEEDS_DATATABLES.NEEDS_DATATABLES tbody td p')} {{
+  margin: 0;
+  color: inherit;
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tbody td a, table.NEEDS_DATATABLES.NEEDS_DATATABLES tbody td a')} {{
+  color: {p['link']};
+  color: var(--dd-link, {p['link']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE > tbody > tr:nth-child(odd), table.NEEDS_DATATABLES.NEEDS_DATATABLES > tbody > tr:nth-child(odd)')} {{
+  background-color: {p['page']};
+  background-color: var(--dd-bg, {p['page']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE > tbody > tr:nth-child(even), table.NEEDS_DATATABLES.NEEDS_DATATABLES > tbody > tr:nth-child(even)')} {{
+  background-color: {p['surface']};
+  background-color: var(--dd-surface, {p['surface']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tr.needs_green, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_green, table.NEEDS_TABLE.NEEDS_TABLE tr.needs_implemented, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_implemented')} {{
+  background-color: {p['tint_success']} !important;
+  background-color: var(--dd-tint-success, {p['tint_success']}) !important;
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tr.needs_red, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_red, table.NEEDS_TABLE.NEEDS_TABLE tr.needs_open, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_open')} {{
+  background-color: {p['tint_danger']} !important;
+  background-color: var(--dd-tint-danger, {p['tint_danger']}) !important;
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tr.needs_yellow, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_yellow, table.NEEDS_TABLE.NEEDS_TABLE tr.needs_in_progress, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_in_progress')} {{
+  background-color: {p['tint_warning']} !important;
+  background-color: var(--dd-tint-warning, {p['tint_warning']}) !important;
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tr.needs_blue, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_blue')} {{
+  background-color: {p['tint_info']} !important;
+  background-color: var(--dd-tint-info, {p['tint_info']}) !important;
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.NEEDS_TABLE.NEEDS_TABLE tr.needs_gray, table.NEEDS_DATATABLES.NEEDS_DATATABLES tr.needs_gray')} {{
+  background-color: {p['surface_alt']} !important;
+  background-color: var(--dd-surface-alt, {p['surface_alt']}) !important;
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.need.need.need')} {{
+  background-color: {p['surface']};
+  background-color: var(--dd-surface, {p['surface']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+  border-color: {p['border']};
+  border-color: var(--dd-border, {p['border']});
+}}
+
+{_s('table.need.need.need > tbody > tr.head')} {{
+  background-color: {p['surface_alt']};
+  background-color: var(--dd-surface-alt, {p['surface_alt']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.need.need.need > tbody > tr > td')} {{
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+}}
+
+{_s('table.need.need.need a')} {{
+  color: {p['link']};
+  color: var(--dd-link, {p['link']});
+}}
+
+{_s('table.need.need.need span.needs_label')} {{
+  color: {p['text_muted']};
+  color: var(--dd-text-muted, {p['text_muted']});
+}}
+
+{_s('p.needs_filter_warning, p.needs_max_items_notice')} {{
+  background-color: {p['tint_warning']};
+  background-color: var(--dd-tint-warning, {p['tint_warning']});
+  color: {p['text']};
+  color: var(--dd-text, {p['text']});
+  border: 1px solid {p['warning']};
+  border: 1px solid var(--dd-warning, {p['warning']});
+  border-left-width: 4px;
+  padding: 0.55em 0.85em;
+}}"""
+
+
+def generate_epub_needs_css(
+    light_palette: dict[str, str],
+    dark_palette: dict[str, str],
+    *,
+    scheme: str = "auto",
+) -> str:
+    """Emit EPUB3-compatible sphinx-needs stylesheet (hex fallbacks, no light-dark/color-mix/:has)."""
+    mode = scheme.lower() if scheme in {"light", "dark", "auto"} else "auto"
+    base_pal = dark_palette if mode == "dark" else light_palette
+
+    chunks: list[str] = [
+        "/* doxtr-epub-theme-core: WCAG-compliant sphinx-needs overrides (priority 850) */",
+        f":root,\nbody {{\n{_sn_vars_declarations(base_pal)}\n}}",
+        _epub_needs_mode_rules(base_pal),
+    ]
+
+    if mode == "auto":
+        dark_vars = _sn_vars_declarations(dark_palette)
+        dark_rules_plain = _epub_needs_mode_rules(dark_palette)
+        dark_selectors = (
+            'html[data-theme="dark"],\n'
+            'html[data-color-scheme="dark"],\n'
+            "html.dark,\n"
+            "body.dark,\n"
+            'body[data-theme="dark"],\n'
+            "body.doxtr-scheme-dark"
+        )
+        class_scoped = "\n\n".join(
+            _epub_needs_mode_rules(dark_palette, selector_prefix=sel)
+            for sel in (
+                'html[data-theme="dark"]',
+                "body.dark",
+                "body.doxtr-scheme-dark",
+            )
+        )
+        chunks.append(
+            f"@media (prefers-color-scheme: dark) {{\n:root,\nbody {{\n{dark_vars}\n}}\n\n{dark_rules_plain}\n}}"
+        )
+        chunks.append(f"{dark_selectors} {{\n{dark_vars}\n}}\n\n{class_scoped}")
+
+    return "\n\n".join(chunks) + "\n"

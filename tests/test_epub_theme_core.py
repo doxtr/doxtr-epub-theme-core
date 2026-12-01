@@ -276,7 +276,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.2.0"
+    assert __version__ == "0.3.0"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -387,3 +387,107 @@ epub_basename = "foreign"
     archive_f = _validate_epub_archive(out_f / "foreign.epub")
     assert "_static/doxtr-epub-tokens.css" not in archive_f
     assert "_static/doxtr-epub-core.css" not in archive_f
+    assert "_static/doxtr-epub-needs.css" not in archive_f
+
+
+def test_epub_core_sphinx_needs_tables_wcag_and_no_leak(tmp_path: Path) -> None:
+    # 1) When sphinx_needs is absent, doxtr-epub-needs.css must not be generated
+    src_plain = tmp_path / "plain_epub"
+    out_plain = tmp_path / "out_plain_epub"
+    src_plain.mkdir()
+    (src_plain / "conf.py").write_text(
+        'project = "Plain EPUB"\nextensions = ["doxtr_epub_theme_core"]\nepub_basename = "plain"\n',
+        encoding="utf-8",
+    )
+    (src_plain / "index.rst").write_text("Plain\n=====\n\nNo needs.\n", encoding="utf-8")
+    app_p = Sphinx(str(src_plain), str(src_plain), str(out_plain), str(tmp_path / "dt_plain"), buildername="epub")
+    app_p.build()
+    arch_p = _validate_epub_archive(out_plain / "plain.epub")
+    assert "_static/doxtr-epub-needs.css" not in arch_p
+
+    # 2) Build light, dark, and auto EPUBs with need cards and datatables/table needtables
+    for scheme in ("light", "dark", "auto"):
+        src = tmp_path / f"needs_{scheme}"
+        out = tmp_path / f"out_needs_{scheme}"
+        src.mkdir()
+        (src / "conf.py").write_text(
+            f"""
+project = "Needs Core EPUB"
+author = "Doxtr"
+extensions = ["doxtr_epub_theme_core", "sphinx_needs"]
+epub_basename = "needs_{scheme}"
+doxtr_color_scheme = {scheme!r}
+""",
+            encoding="utf-8",
+        )
+        (src / "index.rst").write_text(
+            """
+Needs EPUB
+==========
+
+.. req:: Requirement Alpha
+   :id: EPUB_001
+   :status: implemented
+
+   Alpha body with :need:`EPUB_002` link and `Example <https://example.org/>`_.
+
+.. spec:: Specification Beta
+   :id: EPUB_002
+   :status: open
+   :links: EPUB_001
+
+   Beta body.
+
+.. req:: Active Item
+   :id: EPUB_003
+   :status: in_progress
+
+   In progress item.
+
+.. needtable:: EPUB Needs (Datatables)
+   :columns: id, title, status
+   :style: datatables
+   :style_row: needs_[[copy('status')]]
+
+.. needtable:: EPUB Needs (Static)
+   :columns: id, title, status
+   :style: table
+   :style_row: needs_[[copy('status')]]
+""",
+            encoding="utf-8",
+        )
+        app = Sphinx(str(src), str(src), str(out), str(tmp_path / f"dt_needs_{scheme}"), buildername="epub")
+        app.build()
+
+        archive = _validate_epub_archive(out / f"needs_{scheme}.epub")
+        assert "_static/doxtr-epub-needs.css" in archive
+        assert "_static/doxtr-core.js" not in archive
+        assert "_static/doxtr-core.css" not in archive
+
+        needs_css = archive["_static/doxtr-epub-needs.css"].decode("utf-8")
+        tokens_css = archive["_static/doxtr-epub-tokens.css"].decode("utf-8")
+        core_css = archive["_static/doxtr-epub-core.css"].decode("utf-8")
+        for forbidden in ("light-dark(", "color-mix(", ":has("):
+            assert forbidden not in needs_css
+            assert forbidden not in tokens_css
+
+        assert "table.docutils thead th p" in core_css
+        assert "--dd-on-primary:" in tokens_css
+        assert "--dd-tint-success:" in tokens_css
+        assert "tr.needs_in_progress" in needs_css
+
+        idx_xhtml = archive["index.xhtml"].decode("utf-8")
+        assert "doxtr-epub-needs.css" in idx_xhtml
+        assert idx_xhtml.index("modern.css") < idx_xhtml.index("doxtr-epub-needs.css")
+        if "needstable.css" in idx_xhtml:
+            assert idx_xhtml.index("needstable.css") < idx_xhtml.index("doxtr-epub-needs.css")
+        assert "NEEDS_DATATABLES" in idx_xhtml
+        assert "NEEDS_TABLE" in idx_xhtml
+
+        _, lp, dp, wcag, _, _ = resolve_epub_palettes(app.config)
+        for pal in (lp, dp):
+            assert get_contrast_ratio(pal["on_primary"], pal["primary"]) >= wcag
+            for tone in ("success", "danger", "warning", "info"):
+                tint = pal[f"tint_{tone}"]
+                assert get_contrast_ratio(pal["text"], tint) >= wcag
+                assert get_contrast_ratio(pal["link"], tint) >= wcag
