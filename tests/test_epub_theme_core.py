@@ -18,8 +18,9 @@ from doxtr_theme_core import (
 )
 from doxtr_epub_theme_core import __version__
 from doxtr_epub_theme_core.cover import build_cover_svg_from_config, generate_epub_cover_svg
-from doxtr_epub_theme_core.images import process_epub_theme_images
+from doxtr_epub_theme_core.images import _adapt_raster_for_dark, process_epub_theme_images
 from doxtr_epub_theme_core.tokens import (
+    generate_epub_needs_css,
     generate_epub_tokens_css,
     resolve_epub_palettes,
     rewrite_epub_pygments_css,
@@ -276,7 +277,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.3.0"
+    assert __version__ == "0.4.0"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -491,3 +492,245 @@ Needs EPUB
                 tint = pal[f"tint_{tone}"]
                 assert get_contrast_ratio(pal["text"], tint) >= wcag
                 assert get_contrast_ratio(pal["link"], tint) >= wcag
+
+
+def test_epub_show_urls_default_no_and_overrides(tmp_path: Path) -> None:
+    link_rst = "Title\n=====\n\nVisit `sphinxcontrib.plantuml <https://plantuml.com/>`_.\n"
+
+    # 1) Default doxtr_epub_core sets epub_show_urls = "no"
+    src_def = tmp_path / "links_default"
+    out_def = tmp_path / "out_links_default"
+    src_def.mkdir()
+    (src_def / "conf.py").write_text(
+        'project = "Links Default"\nextensions = ["doxtr_epub_theme_core"]\nepub_basename = "links_default"\n',
+        encoding="utf-8",
+    )
+    (src_def / "index.rst").write_text(link_rst, encoding="utf-8")
+    app_def = Sphinx(str(src_def), str(src_def), str(out_def), str(tmp_path / "dt_def"), buildername="epub")
+    assert app_def.config.epub_show_urls == "no"
+    app_def.build()
+    arch_def = _validate_epub_archive(out_def / "links_default.epub")
+    idx_def = arch_def["index.xhtml"].decode("utf-8")
+    assert 'href="https://plantuml.com/"' in idx_def
+    assert ">sphinxcontrib.plantuml<" in idx_def
+    assert 'class="link-target"' not in idx_def
+    assert "[https://plantuml.com/]" not in idx_def
+
+    # 2) Explicit epub_show_urls = "inline" in conf.py is preserved
+    src_inl = tmp_path / "links_inline"
+    out_inl = tmp_path / "out_links_inline"
+    src_inl.mkdir()
+    (src_inl / "conf.py").write_text(
+        'project = "Links Inline"\nextensions = ["doxtr_epub_theme_core"]\nepub_basename = "links_inline"\nepub_show_urls = "inline"\n',
+        encoding="utf-8",
+    )
+    (src_inl / "index.rst").write_text(link_rst, encoding="utf-8")
+    app_inl = Sphinx(str(src_inl), str(src_inl), str(out_inl), str(tmp_path / "dt_inl"), buildername="epub")
+    assert app_inl.config.epub_show_urls == "inline"
+    app_inl.build()
+    arch_inl = _validate_epub_archive(out_inl / "links_inline.epub")
+    assert 'class="link-target"' in arch_inl["index.xhtml"].decode("utf-8")
+
+    # 3) Foreign epub_theme = "epub" stays untouched (keeps Sphinx default "inline")
+    src_for = tmp_path / "links_foreign"
+    out_for = tmp_path / "out_links_foreign"
+    src_for.mkdir()
+    (src_for / "conf.py").write_text(
+        'project = "Links Foreign"\nextensions = ["doxtr_epub_theme_core"]\nepub_theme = "epub"\nepub_basename = "links_foreign"\n',
+        encoding="utf-8",
+    )
+    (src_for / "index.rst").write_text(link_rst, encoding="utf-8")
+    app_for = Sphinx(str(src_for), str(src_for), str(out_for), str(tmp_path / "dt_for"), buildername="epub")
+    assert app_for.config.epub_show_urls == "inline"
+
+
+def test_ibooks_dark_selectors_and_html_class(tmp_path: Path) -> None:
+    cfg_auto = SimpleNamespace(
+        doxtr_color_scheme="auto",
+        doxtr_dark_mode=False,
+        doxtr_semantic_palette={},
+        doxtr_dark_semantic_palette={},
+        doxtr_wcag_level=4.5,
+        doxtr_wcag_color_debug=False,
+    )
+    _, lp, dp, _, _, _ = resolve_epub_palettes(cfg_auto)
+    tokens_auto = generate_epub_tokens_css(lp, dp, scheme="auto")
+    needs_auto = generate_epub_needs_css(lp, dp, scheme="auto")
+
+    for theme_name in ("Night", "Gray", "Quiet", "Dark", "Black"):
+        sel = f':root[__ibooks_internal_theme*="{theme_name}"]'
+        assert sel in tokens_auto
+        assert sel in needs_auto
+    for light_name in ("White", "Sepia"):
+        assert f':root[__ibooks_internal_theme*="{light_name}"]' in tokens_auto
+
+    assert ".doxtr-img-dark" in tokens_auto
+    assert "display: none !important;" in tokens_auto
+    assert "p.doxtr-img-dark" in tokens_auto
+    assert "img.align-default.doxtr-img-dark" in tokens_auto
+
+    # Built XHTML carries Apple Books' custom-dark-text opt-in class on <html>
+    src = tmp_path / "src_ibooks"
+    out = tmp_path / "out_ibooks"
+    src.mkdir()
+    _write_test_project(src, scheme="auto")
+    app = Sphinx(str(src), str(src), str(out), str(tmp_path / "dt_ibooks"), buildername="epub")
+    app.build()
+    arch = _validate_epub_archive(out / "sample.epub")
+    idx_xhtml = arch["index.xhtml"].decode("utf-8")
+    assert re.search(r"<html\b[^>]*ibooks-dark-theme-use-custom-text-color", idx_xhtml)
+
+
+def test_object_svg_rewriting_and_env_skip_sets(tmp_path: Path) -> None:
+    svg_markup = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">'
+        '<rect x="0" y="0" width="80" height="40" fill="#ffffff"/>'
+        '<path d="M0 0 L80 40" stroke="#000000"/>'
+        "</svg>"
+    )
+    xhtml_template = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>\n'
+        '<object id="obj1" type="image/svg+xml" data="_images/chart.svg">Chart</object>\n'
+        '<img src="_images/darkready.png" alt="ready" />\n'
+        '<img src="_images/epubskip.png" alt="skip" />\n'
+        "</body></html>\n"
+    )
+
+    for scheme in ("auto", "dark"):
+        src = tmp_path / f"src_{scheme}"
+        out = tmp_path / f"out_{scheme}"
+        out_imgs = out / "_images"
+        src.mkdir()
+        out_imgs.mkdir(parents=True)
+        (out_imgs / "chart.svg").write_text(svg_markup, encoding="utf-8")
+        _make_sample_png(out_imgs / "darkready.png")
+        _make_sample_png(out_imgs / "epubskip.png")
+        (out / "index.xhtml").write_text(xhtml_template, encoding="utf-8")
+
+        app = SimpleNamespace(
+            srcdir=str(src),
+            confdir=str(src),
+            outdir=str(out),
+            env=SimpleNamespace(
+                images={},
+                _doxtr_dark_substituted={"sub/darkready.png"},
+                _doxtr_epub_image_skip={"epubskip.png"},
+            ),
+            config=SimpleNamespace(
+                doxtr_epub_dark_images=True,
+                doxtr_epub_dark_image_brightness_threshold=0.65,
+                doxtr_image_exclude_patterns=[],
+            ),
+            _doxtr_epub_optout_imgs=set(),
+        )
+        variants = process_epub_theme_images(app, {"page": "#111015", "text": "#F3F1F8"}, scheme=scheme)
+        assert "chart.svg" in variants
+        assert "darkready.png" not in variants
+        assert "epubskip.png" not in variants
+        assert not (out_imgs / "darkready-dark.png").exists()
+        assert not (out_imgs / "epubskip-dark.png").exists()
+
+        rewritten = (out / "index.xhtml").read_text(encoding="utf-8")
+        root = ET.fromstring(rewritten.encode("utf-8"))
+        objs = [el for el in root.iter() if el.tag.endswith("object")]
+        if scheme == "auto":
+            assert len(objs) == 2
+            assert "doxtr-img-light" in objs[0].attrib.get("class", "")
+            assert objs[0].attrib.get("data") == "_images/chart.svg"
+            assert objs[0].attrib.get("id") == "obj1"
+            assert "doxtr-img-dark" in objs[1].attrib.get("class", "")
+            assert objs[1].attrib.get("data") == "_images/chart-dark.svg"
+            assert "id" not in objs[1].attrib
+        else:
+            assert len(objs) == 1
+            assert objs[0].attrib.get("data") == "_images/chart-dark.svg"
+
+
+def test_adapt_raster_preserves_hue_for_colored_bright_png(tmp_path: Path) -> None:
+    src_png = tmp_path / "red_on_white.png"
+    dst_png = tmp_path / "red_on_dark.png"
+
+    img = Image.new("RGBA", (80, 60), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([15, 15, 65, 45], fill=(220, 30, 30, 255))
+    img.save(src_png)
+
+    created = _adapt_raster_for_dark(
+        src_png,
+        dst_png,
+        dark_page_hex="#111015",
+        dark_text_hex="#F3F1F8",
+        brightness_threshold=0.65,
+    )
+    assert created is True
+    with Image.open(dst_png) as adapted:
+        rgb = adapted.convert("RGB")
+        bg_px = rgb.getpixel((2, 2))
+        red_px = rgb.getpixel((40, 30))
+        # White background maps close to dark_page_hex (#111015 -> ~(17, 16, 21))
+        assert max(bg_px) < 40
+        # Red shape keeps red hue rather than flipping to cyan
+        assert red_px[0] > red_px[1] + 50
+        assert red_px[0] > red_px[2] + 50
+
+
+def test_stale_dark_cache_regenerated_while_native_sibling_preserved(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    out = tmp_path / "out"
+    out_imgs = out / "_images"
+    src.mkdir()
+    out_imgs.mkdir(parents=True)
+
+    # Colored red diagram + stale cyan auto-generated -dark.png from a prior buggy build
+    diag_img = Image.new("RGBA", (80, 60), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(diag_img)
+    draw.rectangle([15, 15, 65, 45], fill=(220, 30, 30, 255))
+    diag_img.save(out_imgs / "diagram.png")
+    Image.new("RGBA", (80, 60), (0, 255, 255, 255)).save(out_imgs / "diagram-dark.png")
+
+    # Extension-supplied native dark SVG sibling registered on env._doxtr_epub_native_dark_siblings
+    (out_imgs / "native.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="#FFFFFF"/></svg>',
+        encoding="utf-8",
+    )
+    native_dark_sentinel = '<svg xmlns="http://www.w3.org/2000/svg"><!-- native --><rect fill="#202020"/></svg>'
+    (out_imgs / "native-dark.svg").write_text(native_dark_sentinel, encoding="utf-8")
+
+    (out / "index.xhtml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>\n'
+        '<img src="_images/diagram.png" alt="diag" />\n'
+        '<img src="_images/native.svg" alt="nat" />\n'
+        "</body></html>\n",
+        encoding="utf-8",
+    )
+
+    app = SimpleNamespace(
+        srcdir=str(src),
+        confdir=str(src),
+        outdir=str(out),
+        env=SimpleNamespace(
+            images={},
+            _doxtr_epub_native_dark_siblings={"native-dark.svg"},
+        ),
+        config=SimpleNamespace(
+            doxtr_epub_dark_images=True,
+            doxtr_epub_dark_image_brightness_threshold=0.65,
+            doxtr_image_exclude_patterns=[],
+        ),
+        _doxtr_epub_optout_imgs=set(),
+    )
+    variants = process_epub_theme_images(app, {"page": "#111015", "text": "#F3F1F8"}, scheme="auto")
+    assert variants["diagram.png"] == "diagram-dark.png"
+    assert variants["native.svg"] == "native-dark.svg"
+
+    # Stale cyan PNG was overwritten with hue-preserving dark render
+    with Image.open(out_imgs / "diagram-dark.png") as updated:
+        rgb = updated.convert("RGB")
+        red_px = rgb.getpixel((40, 30))
+        assert red_px[0] > red_px[1] + 50
+        assert red_px[0] > red_px[2] + 50
+
+    # Registered native dark SVG was preserved verbatim
+    assert (out_imgs / "native-dark.svg").read_text(encoding="utf-8") == native_dark_sentinel

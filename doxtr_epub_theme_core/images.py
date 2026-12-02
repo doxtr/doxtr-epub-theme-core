@@ -46,7 +46,9 @@ _RE_COLOR_TOKEN = re.compile(
     re.IGNORECASE,
 )
 _RE_IMG_TAG = re.compile(r"<img\b[^>]*>", re.IGNORECASE | re.DOTALL)
+_RE_OBJECT_TAG = re.compile(r"<object\b[^>]*>.*?</object>", re.IGNORECASE | re.DOTALL)
 _RE_ATTR_SRC = re.compile(r"(\bsrc\s*=\s*)([\"'])([^\"']+)\2", re.IGNORECASE)
+_RE_ATTR_DATA = re.compile(r"(\bdata\s*=\s*)([\"'])([^\"']+)\2", re.IGNORECASE)
 _RE_ATTR_CLASS = re.compile(r"\bclass\s*=\s*([\"'])([^\"']*)\1", re.IGNORECASE)
 _RE_ATTR_ID = re.compile(r"\s+\bid\s*=\s*([\"'])[^\"']*\1", re.IGNORECASE)
 
@@ -127,59 +129,173 @@ def _is_bright_raster(img: Any, threshold: float = 0.65) -> bool:
     return (sum(lums) / len(lums)) >= threshold
 
 
+def _split_raster_alpha(img: Any) -> tuple[Any, Any, bool]:
+    has_alpha = img.mode in ("RGBA", "LA", "PA") or (
+        img.mode == "P" and "transparency" in getattr(img, "info", {})
+    )
+    if has_alpha:
+        rgba = img.convert("RGBA")
+        return rgba.convert("RGB"), rgba.getchannel("A"), True
+    return img.convert("RGB"), None, False
+
+
+def _save_adapted_raster(rgb_img: Any, alpha: Any, has_alpha: bool, dest_path: Path) -> None:
+    ext = dest_path.suffix.lower()
+    if has_alpha:
+        out = rgb_img.convert("RGBA")
+        out.putalpha(alpha)
+        if ext in {".jpg", ".jpeg"}:
+            out.convert("RGB").save(dest_path)
+        else:
+            out.save(dest_path)
+        return
+    rgb_img.save(dest_path)
+
+
+def _recolour_grayscale_raster(
+    img: Any,
+    dest_path: Path,
+    text_rgb: tuple[int, int, int],
+    page_rgb: tuple[int, int, int],
+) -> None:
+    from PIL import Image
+
+    rgb_img, alpha, has_alpha = _split_raster_alpha(img)
+    try:
+        import numpy as np
+
+        arr = np.array(rgb_img, dtype=np.float32)
+        lum = arr.mean(axis=2, keepdims=True) / 255.0
+        t = np.array(text_rgb, dtype=np.float32)
+        p = np.array(page_rgb, dtype=np.float32)
+        out = np.clip(np.round(t * (1.0 - lum) + p * lum), 0, 255).astype(np.uint8)
+        result = Image.fromarray(out, mode="RGB")
+    except ImportError:
+        new_pixels = []
+        for r_val, g_val, b_val in rgb_img.getdata():
+            lum = (r_val + g_val + b_val) / (3.0 * 255.0)
+            new_pixels.append(
+                (
+                    max(0, min(255, round(text_rgb[0] * (1.0 - lum) + page_rgb[0] * lum))),
+                    max(0, min(255, round(text_rgb[1] * (1.0 - lum) + page_rgb[1] * lum))),
+                    max(0, min(255, round(text_rgb[2] * (1.0 - lum) + page_rgb[2] * lum))),
+                )
+            )
+        result = Image.new("RGB", rgb_img.size)
+        result.putdata(new_pixels)
+    _save_adapted_raster(result, alpha, has_alpha, dest_path)
+
+
+def _invert_bright_color_raster(
+    img: Any,
+    dest_path: Path,
+    text_rgb: tuple[int, int, int],
+    page_rgb: tuple[int, int, int],
+) -> None:
+    """Invert HSL lightness to dark page range while preserving original hues."""
+    from PIL import Image
+
+    rgb_img, alpha, has_alpha = _split_raster_alpha(img)
+    l_text = (max(text_rgb) + min(text_rgb)) / (2.0 * 255.0)
+    l_page = (max(page_rgb) + min(page_rgb)) / (2.0 * 255.0)
+    invert_peak = l_text
+    invert_slope = l_text - l_page
+
+    try:
+        import numpy as np
+
+        arr = np.array(rgb_img, dtype=np.float32) / 255.0
+        cmax = arr.max(axis=2)
+        cmin = arr.min(axis=2)
+        delta = cmax - cmin
+        lum = (cmax + cmin) / 2.0
+        sat = np.zeros_like(lum)
+        mask = delta > 0
+        low = lum <= 0.5
+        sat[mask & low] = delta[mask & low] / np.maximum(cmax[mask & low] + cmin[mask & low], 1e-6)
+        sat[mask & ~low] = delta[mask & ~low] / np.maximum(
+            2.0 - cmax[mask & ~low] - cmin[mask & ~low], 1e-6
+        )
+
+        hue = np.zeros_like(lum)
+        r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+        rm = mask & (cmax == r)
+        hue[rm] = ((g[rm] - b[rm]) / delta[rm]) % 6.0
+        gm = mask & (cmax == g)
+        hue[gm] = ((b[gm] - r[gm]) / delta[gm]) + 2.0
+        bm = mask & (cmax == b)
+        hue[bm] = ((r[bm] - g[bm]) / delta[bm]) + 4.0
+        hue = hue / 6.0
+
+        l_new = np.clip(invert_peak - (lum * invert_slope), 0.0, 1.0)
+        chroma = (1.0 - np.abs(2.0 * l_new - 1.0)) * sat
+        x_val = chroma * (1.0 - np.abs((hue * 6.0) % 2.0 - 1.0))
+        m_val = l_new - chroma / 2.0
+        h6 = (hue * 6.0).astype(np.int32) % 6
+        out = np.zeros_like(arr)
+        sectors = [
+            (chroma, x_val, None),
+            (x_val, chroma, None),
+            (None, chroma, x_val),
+            (None, x_val, chroma),
+            (x_val, None, chroma),
+            (chroma, None, x_val),
+        ]
+        for idx, (c1, c2, c3) in enumerate(sectors):
+            sec = h6 == idx
+            if c1 is not None:
+                out[:, :, 0][sec] = c1[sec]
+            if c2 is not None:
+                out[:, :, 1][sec] = c2[sec]
+            if c3 is not None:
+                out[:, :, 2][sec] = c3[sec]
+        out = np.clip((out + m_val[:, :, np.newaxis]) * 255.0, 0, 255).astype(np.uint8)
+        result = Image.fromarray(out, mode="RGB")
+    except ImportError:
+        import colorsys
+
+        new_pixels = []
+        for r_val, g_val, b_val in rgb_img.getdata():
+            h, lum, s = colorsys.rgb_to_hls(r_val / 255.0, g_val / 255.0, b_val / 255.0)
+            l_new = max(0.0, min(1.0, invert_peak - (lum * invert_slope)))
+            nr, ng, nb = colorsys.hls_to_rgb(h, l_new, s)
+            new_pixels.append(
+                (
+                    max(0, min(255, round(nr * 255))),
+                    max(0, min(255, round(ng * 255))),
+                    max(0, min(255, round(nb * 255))),
+                )
+            )
+        result = Image.new("RGB", rgb_img.size)
+        result.putdata(new_pixels)
+
+    _save_adapted_raster(result, alpha, has_alpha, dest_path)
+
+
 def _adapt_raster_for_dark(
     src_path: Path,
     dest_path: Path,
     *,
     dark_page_hex: str = "#1A1721",
+    dark_text_hex: str = "#F3F1F8",
     brightness_threshold: float = 0.65,
 ) -> bool:
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image
     except ImportError:
         return False
 
+    page_rgb = hex_to_rgb(dark_page_hex)
+    text_rgb = hex_to_rgb(dark_text_hex)
     with Image.open(src_path) as img:
-        if not _is_grayscale_raster(img) and not _is_bright_raster(img, brightness_threshold):
-            return False
-
-        target_rgb = hex_to_rgb(dark_page_hex)
-        has_alpha = img.mode in ("RGBA", "LA", "PA") or (
-            img.mode == "P" and "transparency" in getattr(img, "info", {})
-        )
-        if has_alpha:
-            rgba = img.convert("RGBA")
-            r_ch, g_ch, b_ch, a_ch = rgba.split()
-            rgb = Image.merge("RGB", (r_ch, g_ch, b_ch))
-            inverted = ImageOps.invert(rgb)
-            bg_layer = Image.new("RGB", rgb.size, target_rgb)
-            # Lift near-black inverted background up onto the theme's dark page color
-            inv_r, inv_g, inv_b = inverted.split()
-            out_r = inv_r.point(lambda v: max(target_rgb[0], v))
-            out_g = inv_g.point(lambda v: max(target_rgb[1], v))
-            out_b = inv_b.point(lambda v: max(target_rgb[2], v))
-            del bg_layer
-            out = Image.merge("RGBA", (out_r, out_g, out_b, a_ch))
-            ext = dest_path.suffix.lower()
-            if ext in {".jpg", ".jpeg"}:
-                out.convert("RGB").save(dest_path)
-            else:
-                out.save(dest_path)
+        img.load()
+        if _is_grayscale_raster(img):
+            _recolour_grayscale_raster(img, dest_path, text_rgb, page_rgb)
             return True
-
-        rgb = img.convert("RGB")
-        inv = ImageOps.invert(rgb)
-        inv_r, inv_g, inv_b = inv.split()
-        out = Image.merge(
-            "RGB",
-            (
-                inv_r.point(lambda v: max(target_rgb[0], v)),
-                inv_g.point(lambda v: max(target_rgb[1], v)),
-                inv_b.point(lambda v: max(target_rgb[2], v)),
-            ),
-        )
-        out.save(dest_path)
-        return True
+        if _is_bright_raster(img, brightness_threshold):
+            _invert_bright_color_raster(img, dest_path, text_rgb, page_rgb)
+            return True
+    return False
 
 
 def _adapt_color_token(token: str, dark_palette: dict[str, str]) -> str:
@@ -258,6 +374,16 @@ def _is_excluded(filename: str, optouts: set[str], patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(filename, pat) for pat in patterns)
 
 
+def _add_class_to_tag(tag: str, tag_name: str, extra_class: str) -> str:
+    m = _RE_ATTR_CLASS.search(tag)
+    if m:
+        existing = m.group(2).split()
+        if extra_class not in existing:
+            existing.append(extra_class)
+        return _RE_ATTR_CLASS.sub(f'class="{" ".join(existing)}"', tag, count=1)
+    return re.sub(rf"(<{tag_name}\b)", rf'\1 class="{extra_class}"', tag, count=1, flags=re.IGNORECASE)
+
+
 def _rewrite_img_tag_to_dark(tag: str, new_src: str) -> str:
     updated = _RE_ATTR_SRC.sub(rf"\1\2{new_src}\2", tag, count=1)
     if not updated.rstrip().endswith("/>"):
@@ -266,13 +392,7 @@ def _rewrite_img_tag_to_dark(tag: str, new_src: str) -> str:
 
 
 def _add_class_to_img_tag(tag: str, extra_class: str) -> str:
-    m = _RE_ATTR_CLASS.search(tag)
-    if m:
-        existing = m.group(2).split()
-        if extra_class not in existing:
-            existing.append(extra_class)
-        return _RE_ATTR_CLASS.sub(f'class="{ " ".join(existing) }"', tag, count=1)
-    return re.sub(r"(<img\b)", rf'\1 class="{extra_class}"', tag, count=1, flags=re.IGNORECASE)
+    return _add_class_to_tag(tag, "img", extra_class)
 
 
 def _ensure_xhtml_img_pair(light_tag: str, dark_src: str) -> str:
@@ -288,6 +408,34 @@ def _ensure_xhtml_img_pair(light_tag: str, dark_src: str) -> str:
     return f"{l_tag}{d_tag}"
 
 
+def _resolve_dark_asset_target(
+    open_tag: str,
+    attr_re: re.Pattern[str],
+    variants: dict[str, str],
+    optouts: set[str],
+    patterns: list[str],
+) -> str | None:
+    attr_m = attr_re.search(open_tag)
+    if not attr_m:
+        return None
+    val = attr_m.group(3)
+    if "://" in val or val.startswith(("data:", "/")):
+        return None
+    clean_val = val.split("#", 1)[0].split("?", 1)[0]
+    if "_images/" not in clean_val:
+        return None
+    cls_m = _RE_ATTR_CLASS.search(open_tag)
+    if cls_m and (set(cls_m.group(2).split()) & _OPT_OUT_CLASSES):
+        return None
+    prefix, img_name = clean_val.rsplit("_images/", 1)
+    if _is_excluded(img_name, optouts, patterns):
+        return None
+    dark_name = variants.get(img_name)
+    if not dark_name:
+        return None
+    return f"{prefix}_images/{dark_name}"
+
+
 def rewrite_xhtml_images(
     outdir: Path,
     variants: dict[str, str],
@@ -296,39 +444,45 @@ def rewrite_xhtml_images(
     optouts: set[str],
     patterns: list[str],
 ) -> int:
-    """Rewrite <img> tags across EPUB .xhtml files preserving strict self-closing XML."""
+    """Rewrite <img> and <object> tags across EPUB .xhtml files preserving strict XML."""
     if not variants:
         return 0
     touched_files = 0
     for xhtml_path in sorted(outdir.rglob("*.xhtml")):
         text = xhtml_path.read_text(encoding="utf-8", errors="ignore")
 
-        def _replace(match: re.Match[str]) -> str:
+        def _replace_img(match: re.Match[str]) -> str:
             tag = match.group(0)
-            src_m = _RE_ATTR_SRC.search(tag)
-            if not src_m:
+            dark_src = _resolve_dark_asset_target(tag, _RE_ATTR_SRC, variants, optouts, patterns)
+            if not dark_src:
                 return tag
-            src_val = src_m.group(3)
-            if "://" in src_val or src_val.startswith(("data:", "/")):
-                return tag
-            clean_src = src_val.split("#", 1)[0].split("?", 1)[0]
-            if "_images/" not in clean_src:
-                return tag
-            cls_m = _RE_ATTR_CLASS.search(tag)
-            if cls_m and (set(cls_m.group(2).split()) & _OPT_OUT_CLASSES):
-                return tag
-            prefix, img_name = clean_src.rsplit("_images/", 1)
-            if _is_excluded(img_name, optouts, patterns):
-                return tag
-            dark_name = variants.get(img_name)
-            if not dark_name:
-                return tag
-            dark_src = f"{prefix}_images/{dark_name}"
             if scheme == "dark":
                 return _rewrite_img_tag_to_dark(tag, dark_src)
             return _ensure_xhtml_img_pair(tag, dark_src)
 
-        new_text = _RE_IMG_TAG.sub(_replace, text)
+        def _replace_object(match: re.Match[str]) -> str:
+            tag = match.group(0)
+            open_end = tag.find(">")
+            if open_end == -1:
+                return tag
+            open_tag = tag[: open_end + 1]
+            rest = tag[open_end + 1 :]
+            dark_src = _resolve_dark_asset_target(
+                open_tag, _RE_ATTR_DATA, variants, optouts, patterns
+            )
+            if not dark_src:
+                return tag
+            if scheme == "dark":
+                new_open = _RE_ATTR_DATA.sub(rf"\1\2{dark_src}\2", open_tag, count=1)
+                return f"{new_open}{rest}"
+            l_open = _add_class_to_tag(open_tag, "object", "doxtr-img-light")
+            d_open = _RE_ATTR_ID.sub("", open_tag)
+            d_open = _RE_ATTR_DATA.sub(rf"\1\2{dark_src}\2", d_open, count=1)
+            d_open = _add_class_to_tag(d_open, "object", "doxtr-img-dark")
+            return f"{l_open}{rest}{d_open}{rest}"
+
+        new_text = _RE_IMG_TAG.sub(_replace_img, text)
+        new_text = _RE_OBJECT_TAG.sub(_replace_object, new_text)
         if new_text != text:
             xhtml_path.write_text(new_text, encoding="utf-8")
             touched_files += 1
@@ -352,18 +506,32 @@ def process_epub_theme_images(
 
     srcdir = Path(str(getattr(app, "srcdir", "") or outdir))
     confdir = Path(str(getattr(app, "confdir", "") or srcdir))
-    search_dirs: list[Path] = [images_dir, srcdir / "_images", confdir / "_images"]
+    images_resolved = images_dir.resolve()
+    search_dirs: list[Path] = [srcdir / "_images", confdir / "_images"]
     env = getattr(app, "env", None)
     if env is not None and getattr(env, "images", None):
         for orig_rel in list(env.images):
             cand_dir = (srcdir / Path(str(orig_rel)).parent).resolve()
             if cand_dir not in search_dirs:
                 search_dirs.append(cand_dir)
+    source_search_dirs = [d for d in search_dirs if d.resolve() != images_resolved]
 
-    optouts: set[str] = getattr(app, "_doxtr_epub_optout_imgs", set())
+    native_dark_siblings: set[str] = set()
+    if env is not None:
+        for item in getattr(env, "_doxtr_epub_native_dark_siblings", None) or ():
+            if item:
+                native_dark_siblings.add(Path(str(item)).name)
+
+    optouts: set[str] = set(getattr(app, "_doxtr_epub_optout_imgs", set()) or set())
+    if env is not None:
+        for env_attr in ("_doxtr_dark_substituted", "_doxtr_epub_image_skip", "_doxtr_image_skip"):
+            for item in getattr(env, env_attr, None) or ():
+                if item:
+                    optouts.add(Path(str(item)).name)
     patterns = list(getattr(app.config, "doxtr_image_exclude_patterns", ()) or ())
     threshold = float(getattr(app.config, "doxtr_epub_dark_image_brightness_threshold", 0.65) or 0.65)
     dark_bg = str(dark_palette.get("page", "#1A1721"))
+    dark_text = str(dark_palette.get("text", "#F3F1F8"))
 
     generated_names: set[str] = set()
     variants: dict[str, str] = {}
@@ -380,8 +548,20 @@ def process_epub_theme_images(
         if _is_excluded(img_path.name, optouts, patterns):
             continue
 
+        native_cand = next(
+            (
+                cand
+                for cand in (f"{base_stem}-dark{ext}", f"{base_stem}_dark{ext}")
+                if cand in native_dark_siblings and (images_dir / cand).is_file()
+            ),
+            None,
+        )
+        if native_cand is not None:
+            variants[img_path.name] = native_cand
+            continue
+
         dark_sibling = _find_sibling_variant(
-            base_stem, ext, "dark", search_dirs, generated_names, images_dir=images_dir
+            base_stem, ext, "dark", source_search_dirs, generated_names, images_dir=images_dir
         )
         if dark_sibling is not None:
             dest = images_dir / dark_sibling.name
@@ -405,6 +585,7 @@ def process_epub_theme_images(
                     img_path,
                     dest_dark,
                     dark_page_hex=dark_bg,
+                    dark_text_hex=dark_text,
                     brightness_threshold=threshold,
                 ):
                     generated_names.add(dark_name)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "doxtr-epub-theme-core"
-version = "0.3.0"
+version = "0.4.0"
 authors = [{ name = "Jens Frey" }]
 description = "Core accessible Sphinx EPUB3 theme powered by doxtr-theme-core with WCAG contrast and light/dark mode support."
 readme = "README.md"
@@ -21,7 +21,7 @@ classifiers = [
     "Topic :: Documentation :: Sphinx",
 ]
 dependencies = [
-    "doxtr-theme-core>=0.4.0",
+    "doxtr-theme-core>=0.5.0",
     "Sphinx>=7.0",
     "Pillow>=10.0",
 ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -30,7 +31,7 @@ from .tokens import (
     rewrite_epub_pygments_css,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 logger = logging.getLogger(__name__)
 
@@ -260,6 +261,9 @@ def _on_builder_inited(app: Any) -> None:
     spec, light_pal, dark_pal, wcag_level, _, scheme = resolve_epub_palettes(app.config)
     raw_cfg = getattr(app.config, "_raw_config", None) or {}
     overrides = getattr(app.config, "_overrides", None) or {}
+    if "epub_show_urls" not in raw_cfg and "epub_show_urls" not in overrides:
+        epub_opts = dict(getattr(spec, "epub_options", None) or {})
+        app.config.epub_show_urls = str(epub_opts.get("show_urls", "no"))
     if scheme == "dark":
         if (
             getattr(spec, "pygments_dark_style", None)
@@ -312,6 +316,25 @@ def _on_doctree_resolved(app: Any, doctree: Any, docname: str) -> None:
         collect_epub_image_opt_outs(app, doctree)
 
 
+_RE_HTML_CLASS_ATTR = re.compile(r"""(\bclass\s*=\s*)(["'])([^"']*)\2""")
+_IBOOKS_CUSTOM_TEXT_CLASS = "ibooks-dark-theme-use-custom-text-color"
+
+
+def _add_ibooks_custom_text_class(html_tag: str) -> str:
+    """Ensure ``<html>`` carries Apple Books' custom-dark-text opt-in class."""
+    if not isinstance(html_tag, str) or not html_tag.lstrip().startswith("<html"):
+        return html_tag
+    if _IBOOKS_CUSTOM_TEXT_CLASS in html_tag:
+        return html_tag
+    m = _RE_HTML_CLASS_ATTR.search(html_tag)
+    if m:
+        existing = m.group(3).split()
+        existing.append(_IBOOKS_CUSTOM_TEXT_CLASS)
+        new_attr = f'{m.group(1)}"{" ".join(existing)}"'
+        return html_tag[: m.start()] + new_attr + html_tag[m.end() :]
+    return re.sub(r"\s*>$", f' class="{_IBOOKS_CUSTOM_TEXT_CLASS}">', html_tag, count=1)
+
+
 def _inject_epub_page_context(
     app: Any,
     pagename: str,
@@ -323,6 +346,10 @@ def _inject_epub_page_context(
         return
     spec = get_active_theme(app.config) or DEFAULT_CORE_THEME_SPEC
     _, _, _, _, _, scheme = resolve_epub_palettes(app.config)
+
+    html_tag = context.get("html_tag")
+    if isinstance(html_tag, str) and html_tag.strip():
+        context["html_tag"] = _add_ibooks_custom_text_class(html_tag)
 
     context["doxtr_color_scheme"] = scheme
     context["doxtr_active_brand"] = spec.name

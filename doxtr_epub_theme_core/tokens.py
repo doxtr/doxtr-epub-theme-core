@@ -3,56 +3,16 @@
 from __future__ import annotations
 
 import re
+import textwrap
 from typing import Any
 
 from doxtr_theme_core import (
-    DEFAULT_CORE_THEME_SPEC,
-    DOXTR_SEMANTIC_PALETTE,
-    DOXTR_SEMANTIC_PALETTE_DARK_DEFAULTS,
-    compute_dark_palette,
-    compute_tinted_surface,
-    deep_update,
     enforce_pygments_css_wcag,
-    ensure_palette_wcag,
-    get_active_theme,
-    get_highest_contrast_color,
-    sync_color_scheme,
+    resolve_theme_palettes,
+    resolve_wcag_palette,
 )
 
 _RE_HIGHLIGHT_RULE = re.compile(r"(\.highlight\s*\{)([^}]*)(\})")
-_EPUB_FG_KEYS = (
-    "primary",
-    "secondary",
-    "info",
-    "success",
-    "warning",
-    "danger",
-    "accent",
-    "text",
-    "text_muted",
-    "link",
-)
-
-
-def _ensure_fg(
-    candidate: str | None,
-    bg: str,
-    fallback: str,
-    *,
-    wcag_level: float,
-    color_debug: bool,
-) -> str:
-    fg = candidate or fallback
-    return (
-        get_highest_contrast_color(
-            fg,
-            bg,
-            target="foreground",
-            wcag_level=wcag_level,
-            color_debug=color_debug,
-        )
-        or fallback
-    )
 
 
 def _normalize_mode_palette(
@@ -62,112 +22,19 @@ def _normalize_mode_palette(
     wcag_level: float,
     color_debug: bool,
 ) -> dict[str, str]:
-    page_default = "#242424" if is_dark else "#FFFFFF"
-    surface_default = "#2D2D2D" if is_dark else "#F8FAFC"
-    surface_alt_default = "#363636" if is_dark else "#EEF2F7"
-    border_default = "#454545" if is_dark else "#CBD5E1"
-    text_default = "#F3F4F6" if is_dark else "#0F172A"
-    muted_default = "#B0B3B8" if is_dark else "#475569"
-
-    norm: dict[str, Any] = {str(k): v for k, v in raw.items() if v is not None}
-    page_bg = str(norm.setdefault("page", page_default))
-    surface_bg = str(norm.setdefault("surface", surface_default))
-    norm.setdefault("surface_alt", surface_alt_default)
-    norm.setdefault("border", border_default)
-    norm.setdefault("text", text_default)
-    norm.setdefault("text_muted", muted_default)
-    norm.setdefault("accent", norm.get("primary", "#78B4F0" if is_dark else "#183060"))
-    norm.setdefault("link", norm.get("secondary", norm.get("primary", "#183060")))
-
-    checked = ensure_palette_wcag(
-        norm,
-        wcag_level=wcag_level,
-        background_keys=("page", "surface"),
-        foreground_keys=_EPUB_FG_KEYS,
-        color_debug=color_debug,
-    )
-    checked["text"] = _ensure_fg(
-        checked.get("text"), page_bg, text_default, wcag_level=wcag_level, color_debug=color_debug
-    )
-    checked["text_muted"] = _ensure_fg(
-        checked.get("text_muted"),
-        page_bg,
-        muted_default,
+    return resolve_wcag_palette(
+        raw,
+        is_dark=is_dark,
         wcag_level=wcag_level,
         color_debug=color_debug,
     )
-    code_bg = str(checked.get("code_bg") or surface_bg)
-    code_fg = _ensure_fg(
-        checked.get("code_fg") or checked["text"],
-        code_bg,
-        text_default,
-        wcag_level=wcag_level,
-        color_debug=color_debug,
-    )
-    checked["code_bg"] = code_bg
-    checked["code_fg"] = code_fg
-    checked["on_primary"] = _ensure_fg(
-        page_bg,
-        str(checked["primary"]),
-        page_bg if is_dark else "#FFFFFF",
-        wcag_level=wcag_level,
-        color_debug=color_debug,
-    )
-    row_fgs = (str(checked["text"]), str(checked["link"]))
-    for tone in ("success", "danger", "warning", "info"):
-        checked[f"tint_{tone}"] = compute_tinted_surface(
-            str(checked[tone]), page_bg, row_fgs, wcag_level=wcag_level
-        )
-    return {k: str(v) for k, v in checked.items()}
 
 
 def resolve_epub_palettes(
     config: Any,
 ) -> tuple[Any, dict[str, str], dict[str, str], float, bool, str]:
     """Resolve WCAG-checked light/dark palettes and color scheme mode for EPUB."""
-    sync_color_scheme(config)
-    spec = get_active_theme(config) or DEFAULT_CORE_THEME_SPEC
-
-    raw_palette = dict(getattr(config, "doxtr_semantic_palette", {}) or {})
-    raw_dark = raw_palette.pop("dark", {}) if isinstance(raw_palette.get("dark"), dict) else {}
-
-    light_base = spec.light.to_semantic_dict() if spec.light else dict(DOXTR_SEMANTIC_PALETTE)
-    light_merged = deep_update(light_base, raw_palette)
-
-    dark_base = (
-        spec.dark.to_semantic_dict()
-        if spec.dark is not None
-        else dict(DOXTR_SEMANTIC_PALETTE_DARK_DEFAULTS)
-    )
-    extra_dark = dict(getattr(config, "doxtr_dark_semantic_palette", {}) or {})
-    strategy = str(getattr(config, "doxtr_dark_mode_strategy", spec.dark_strategy) or "auto")
-    dark_merged = compute_dark_palette(
-        light_merged,
-        deep_update(dark_base, deep_update(raw_dark, extra_dark)),
-        strategy=strategy,
-    )
-
-    wcag_level = float(
-        getattr(config, "doxtr_wcag_level", None) or getattr(spec, "wcag_level", 4.5) or 4.5
-    )
-    wcag_debug = bool(getattr(config, "doxtr_wcag_color_debug", False))
-
-    light_checked = _normalize_mode_palette(
-        light_merged, is_dark=False, wcag_level=wcag_level, color_debug=wcag_debug
-    )
-    dark_checked = _normalize_mode_palette(
-        dark_merged, is_dark=True, wcag_level=wcag_level, color_debug=wcag_debug
-    )
-
-    raw_scheme = str(getattr(config, "doxtr_color_scheme", "auto") or "auto").strip().lower()
-    if raw_scheme == "dark" or bool(getattr(config, "doxtr_dark_mode", False)):
-        scheme = "dark"
-    elif raw_scheme == "light":
-        scheme = "light"
-    else:
-        scheme = "auto"
-
-    return spec, light_checked, dark_checked, wcag_level, wcag_debug, scheme
+    return resolve_theme_palettes(config)
 
 
 _STANDARD_EPUB_PALETTE_KEYS: frozenset[str] = frozenset(
@@ -175,11 +42,17 @@ _STANDARD_EPUB_PALETTE_KEYS: frozenset[str] = frozenset(
         "primary",
         "on_primary",
         "secondary",
+        "on_secondary",
         "accent",
+        "on_accent",
         "info",
+        "on_info",
         "success",
+        "on_success",
         "warning",
+        "on_warning",
         "danger",
+        "on_danger",
         "tint_success",
         "tint_danger",
         "tint_warning",
@@ -210,11 +83,17 @@ def _css_vars_block(pal: dict[str, str]) -> str:
         ("primary", pal["primary"]),
         ("on-primary", pal["on_primary"]),
         ("secondary", pal["secondary"]),
+        ("on-secondary", pal["on_secondary"]),
         ("accent", pal["accent"]),
+        ("on-accent", pal["on_accent"]),
         ("info", pal["info"]),
+        ("on-info", pal["on_info"]),
         ("success", pal["success"]),
+        ("on-success", pal["on_success"]),
         ("warning", pal["warning"]),
+        ("on-warning", pal["on_warning"]),
         ("danger", pal["danger"]),
+        ("on-danger", pal["on_danger"]),
         ("tint-success", pal["tint_success"]),
         ("tint-danger", pal["tint_danger"]),
         ("tint-warning", pal["tint_warning"]),
@@ -239,6 +118,77 @@ def _css_vars_block(pal: dict[str, str]) -> str:
             pairs.append((css_key, raw_val.strip()))
             seen_names.add(css_key)
     return "\n".join(f"  --dd-{name}: {val};" for name, val in pairs)
+
+
+_READER_DARK_SELECTORS: tuple[str, ...] = (
+    'html[data-theme="dark"]',
+    'html[data-color-scheme="dark"]',
+    "html.dark",
+    "body.dark",
+    'body[data-theme="dark"]',
+    "body.doxtr-scheme-dark",
+)
+
+# Keep Apple Books internal theme selectors in standalone rule blocks (CSS3 [attr*=...],
+# no CSS4 `i` flag) so older EPUB CSS parsers never drop unrelated selector lists.
+_IBOOKS_DARK_ROOT_SELECTORS: tuple[str, ...] = (
+    ':root[__ibooks_internal_theme*="Night"]',
+    ':root[__ibooks_internal_theme*="Gray"]',
+    ':root[__ibooks_internal_theme*="Quiet"]',
+    ':root[__ibooks_internal_theme*="Dark"]',
+    ':root[__ibooks_internal_theme*="Black"]',
+)
+
+_IBOOKS_LIGHT_ROOT_SELECTORS: tuple[str, ...] = (
+    ':root[__ibooks_internal_theme*="White"]',
+    ':root[__ibooks_internal_theme*="Sepia"]',
+)
+
+
+def _img_hide_rule(role: str, prefixes: tuple[str, ...] = ("",)) -> str:
+    selectors: list[str] = []
+    for prefix in prefixes:
+        pref = f"{prefix} " if prefix else ""
+        selectors.extend(
+            [
+                f"{pref}.doxtr-img-{role}",
+                f"{pref}img.doxtr-img-{role}",
+                f"{pref}object.doxtr-img-{role}",
+                f"{pref}p.doxtr-img-{role}",
+                f"{pref}div.doxtr-img-{role}",
+            ]
+        )
+    return ",\n".join(selectors) + " { display: none !important; }"
+
+
+def _img_show_rules(role: str, prefixes: tuple[str, ...] = ("",)) -> str:
+    inline_sels: list[str] = []
+    block_sels: list[str] = []
+    for prefix in prefixes:
+        pref = f"{prefix} " if prefix else ""
+        inline_sels.extend(
+            [
+                f"{pref}.doxtr-img-{role}",
+                f"{pref}img.doxtr-img-{role}",
+                f"{pref}object.doxtr-img-{role}",
+            ]
+        )
+        block_sels.extend(
+            [
+                f"{pref}p.doxtr-img-{role}",
+                f"{pref}div.doxtr-img-{role}",
+                f"{pref}img.align-center.doxtr-img-{role}",
+                f"{pref}img.align-default.doxtr-img-{role}",
+                f"{pref}object.align-center.doxtr-img-{role}",
+                f"{pref}object.align-default.doxtr-img-{role}",
+            ]
+        )
+    return (
+        ",\n".join(inline_sels)
+        + " { display: inline-block !important; }\n"
+        + ",\n".join(block_sels)
+        + " { display: block !important; }"
+    )
 
 
 def generate_epub_tokens_css(
@@ -276,6 +226,8 @@ def generate_epub_tokens_css(
         chunks.append(font_faces_css.strip())
 
     if mode == "dark":
+        hide_light = _img_hide_rule("light")
+        show_dark = _img_show_rules("dark")
         chunks.append(
             f""":root {{
   color-scheme: dark;
@@ -288,11 +240,12 @@ body {{
   color: {dark_palette["text"]};
 }}
 
-.doxtr-img-light {{ display: none !important; }}
-.doxtr-img-dark {{ display: inline-block; }}
+{hide_light}
+{show_dark}
 """
         )
     elif mode == "light":
+        hide_dark = _img_hide_rule("dark")
         chunks.append(
             f""":root {{
   color-scheme: light;
@@ -305,18 +258,27 @@ body {{
   color: {light_palette["text"]};
 }}
 
-.doxtr-img-dark {{ display: none !important; }}
+{hide_dark}
 """
         )
     else:
-        dark_selectors = (
-            'html[data-theme="dark"],\n'
-            'html[data-color-scheme="dark"],\n'
-            "html.dark,\n"
-            "body.dark,\n"
-            'body[data-theme="dark"],\n'
-            "body.doxtr-scheme-dark"
-        )
+        hide_dark_default = _img_hide_rule("dark")
+        media_hide_light = textwrap.indent(_img_hide_rule("light"), "  ")
+        media_show_dark = textwrap.indent(_img_show_rules("dark"), "  ")
+
+        dark_selectors = ",\n".join(_READER_DARK_SELECTORS)
+        hide_light_reader = _img_hide_rule("light", _READER_DARK_SELECTORS)
+        show_dark_reader = _img_show_rules("dark", _READER_DARK_SELECTORS)
+
+        ibooks_light_root = ",\n".join(_IBOOKS_LIGHT_ROOT_SELECTORS)
+        hide_dark_ibooks_light = _img_hide_rule("dark", _IBOOKS_LIGHT_ROOT_SELECTORS)
+        show_light_ibooks_light = _img_show_rules("light", _IBOOKS_LIGHT_ROOT_SELECTORS)
+
+        ibooks_dark_root = ",\n".join(_IBOOKS_DARK_ROOT_SELECTORS)
+        ibooks_dark_body = ",\n".join(f"{sel} body" for sel in _IBOOKS_DARK_ROOT_SELECTORS)
+        hide_light_ibooks_dark = _img_hide_rule("light", _IBOOKS_DARK_ROOT_SELECTORS)
+        show_dark_ibooks_dark = _img_show_rules("dark", _IBOOKS_DARK_ROOT_SELECTORS)
+
         chunks.append(
             f""":root {{
   color-scheme: light dark;
@@ -324,7 +286,7 @@ body {{
 {light_vars}
 }}
 
-.doxtr-img-dark {{ display: none; }}
+{hide_dark_default}
 
 @media (prefers-color-scheme: dark) {{
   :root {{
@@ -334,8 +296,8 @@ body {{
     background-color: {dark_palette["page"]};
     color: {dark_palette["text"]};
   }}
-  .doxtr-img-light {{ display: none !important; }}
-  .doxtr-img-dark {{ display: inline-block !important; }}
+{media_hide_light}
+{media_show_dark}
 }}
 
 {dark_selectors} {{
@@ -345,19 +307,32 @@ body {{
   color: {dark_palette["text"]};
 }}
 
-html[data-theme="dark"] .doxtr-img-light,
-html.dark .doxtr-img-light,
-body.dark .doxtr-img-light,
-body.doxtr-scheme-dark .doxtr-img-light {{
-  display: none !important;
+{hide_light_reader}
+
+{show_dark_reader}
+
+{ibooks_light_root} {{
+  color-scheme: light;
+{light_vars}
 }}
 
-html[data-theme="dark"] .doxtr-img-dark,
-html.dark .doxtr-img-dark,
-body.dark .doxtr-img-dark,
-body.doxtr-scheme-dark .doxtr-img-dark {{
-  display: inline-block !important;
+{hide_dark_ibooks_light}
+
+{show_light_ibooks_light}
+
+{ibooks_dark_root} {{
+  color-scheme: dark;
+{dark_vars}
 }}
+
+{ibooks_dark_body} {{
+  background-color: {dark_palette["page"]};
+  color: {dark_palette["text"]};
+}}
+
+{hide_light_ibooks_dark}
+
+{show_dark_ibooks_dark}
 """
         )
     return "\n\n".join(chunks)
@@ -617,14 +592,7 @@ def generate_epub_needs_css(
     if mode == "auto":
         dark_vars = _sn_vars_declarations(dark_palette)
         dark_rules_plain = _epub_needs_mode_rules(dark_palette)
-        dark_selectors = (
-            'html[data-theme="dark"],\n'
-            'html[data-color-scheme="dark"],\n'
-            "html.dark,\n"
-            "body.dark,\n"
-            'body[data-theme="dark"],\n'
-            "body.doxtr-scheme-dark"
-        )
+        dark_selectors = ",\n".join(_READER_DARK_SELECTORS)
         class_scoped = "\n\n".join(
             _epub_needs_mode_rules(dark_palette, selector_prefix=sel)
             for sel in (
@@ -633,9 +601,15 @@ def generate_epub_needs_css(
                 "body.doxtr-scheme-dark",
             )
         )
+        ibooks_vars = ",\n".join(_IBOOKS_DARK_ROOT_SELECTORS)
+        ibooks_scoped = "\n\n".join(
+            _epub_needs_mode_rules(dark_palette, selector_prefix=sel)
+            for sel in _IBOOKS_DARK_ROOT_SELECTORS
+        )
         chunks.append(
             f"@media (prefers-color-scheme: dark) {{\n:root,\nbody {{\n{dark_vars}\n}}\n\n{dark_rules_plain}\n}}"
         )
         chunks.append(f"{dark_selectors} {{\n{dark_vars}\n}}\n\n{class_scoped}")
+        chunks.append(f"{ibooks_vars} {{\n{dark_vars}\n}}\n\n{ibooks_scoped}")
 
     return "\n\n".join(chunks) + "\n"

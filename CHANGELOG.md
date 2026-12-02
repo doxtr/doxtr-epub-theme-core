@@ -2,6 +2,18 @@
 
 All notable changes to `doxtr-epub-theme-core` will be documented here.
 
+## [0.4.0] - 2026-12-02
+
+### Added & Fixed
+
+- **Apple Books `auto` dark-mode image switching.** Emit dual light/dark EPUB
+  assets with CSS media-query toggling and opt-out tracking so reader dark
+  mode displays `-dark` diagram variants automatically.
+- **Suppress redundant external URL suffixes by default.** Default
+  ``epub_show_urls = "no"`` unless explicitly overridden in project config.
+- **Centralized WCAG palette resolution.** Delegate palette and WCAG resolution
+  to ``doxtr-theme-core>=0.5.0``.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

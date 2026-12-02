@@ -50,3 +50,14 @@ Set `doxtr_semantic_palette` (or load a brand extension like `doxtr_theme_auberg
 extensions = ["doxtr_theme_aubergine"]
 epub_theme = "doxtr_epub_core"  # Core EPUB layout styled with Aubergine colors
 ```
+
+## Preview
+
+Rendered from [doxamples](https://github.com/doxtr/doxamples).
+
+| Light Mode | Dark Mode |
+| --- | --- |
+| ![Core EPUB Light](previews/doxamples-epub-core-light.png) | ![Core EPUB Dark](previews/doxamples-epub-core-dark.png) |
+
+- **EPUB3 (Auto light/dark):** [`previews/doxamples-epub-core.epub`](previews/doxamples-epub-core.epub)
+
