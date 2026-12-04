@@ -16,10 +16,12 @@ from doxtr_theme_core import (
     collect_font_files,
     collect_theme_fonts,
     deep_update,
+    find_unbundled_css_fonts,
     generate_css_font_faces,
     get_active_theme,
     get_default_icon_path,
     register_renderer,
+    validate_font_files,
 )
 
 from .cover import build_cover_svg_from_config
@@ -31,7 +33,7 @@ from .tokens import (
     rewrite_epub_pygments_css,
 )
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +138,14 @@ def _finalize_epub_assets(app: Any) -> None:
         registered = collect_theme_fonts(
             app.config, confdir=getattr(app, "confdir", None), spec=spec
         )
+        validate_font_files(registered)
+        for fam in find_unbundled_css_fonts(spec, registered):
+            logger.warning(
+                "[Doxtr EPUB Core] Brand %r references custom CSS font %r without bundled "
+                "font files for EPUB embedding.",
+                spec.name,
+                fam,
+            )
         font_files = [
             Path(f)
             for f in collect_font_files(registered)
@@ -146,7 +156,11 @@ def _finalize_epub_assets(app: Any) -> None:
             fonts_out.mkdir(parents=True, exist_ok=True)
             for src_path in font_files:
                 shutil.copy2(src_path, fonts_out / src_path.name)
-            font_faces_css = generate_css_font_faces(registered, url_prefix="fonts/")
+            font_faces_css = generate_css_font_faces(
+                registered,
+                url_prefix="fonts/",
+                allowed_extensions=EPUB_FONT_EXTENSIONS,
+            )
 
     fonts = spec.fonts
     tokens_css = generate_epub_tokens_css(
@@ -234,11 +248,13 @@ _EPUB_OPTION_CONFIG_MAP: dict[str, str] = {
 
 
 def _on_config_inited_epub_core(app: Any, config: Any) -> None:
-    """Propagate ``ThemeSpec.epub_options`` into EPUB config without clobbering user settings."""
+    """Propagate ``ThemeSpec.epub_options`` and bundled-font embedding defaults cleanly."""
+    try:
+        app._doxtr_epub_core_opts_applied = True
+    except AttributeError:
+        pass
     spec = get_active_theme(config) or DEFAULT_CORE_THEME_SPEC
     opts = dict(getattr(spec, "epub_options", None) or {})
-    if not opts:
-        return
     raw_cfg = getattr(config, "_raw_config", None) or {}
     overrides = getattr(config, "_overrides", None) or {}
     for opt_key, cfg_key in _EPUB_OPTION_CONFIG_MAP.items():
@@ -248,10 +264,24 @@ def _on_config_inited_epub_core(app: Any, config: Any) -> None:
         existing_cs = dict(getattr(config, "doxtr_epub_cover_style", None) or {})
         config.doxtr_epub_cover_style = deep_update(dict(opts["cover_style"]), existing_cs)
 
+    fonts_spec = getattr(spec, "fonts", None)
+    has_bundled = bool(
+        getattr(fonts_spec, "fonts_dirs", ()) or getattr(fonts_spec, "registered_families", {})
+    )
+    if (
+        has_bundled
+        and "embed_fonts" not in opts
+        and "doxtr_epub_embed_fonts" not in raw_cfg
+        and "doxtr_epub_embed_fonts" not in overrides
+    ):
+        config.doxtr_epub_embed_fonts = True
+
 
 def _on_builder_inited(app: Any) -> None:
     if not _is_epub_builder(app):
         return
+    if not getattr(app, "_doxtr_epub_core_opts_applied", False):
+        _on_config_inited_epub_core(app, app.config)
     _inherit_html_translation_handlers(app)
     app.add_css_file("doxtr-epub-tokens.css", priority=150)
     app.add_css_file("doxtr-epub-core.css", priority=175)

@@ -277,7 +277,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.4.1"
+    assert __version__ == "0.4.2"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -734,3 +734,131 @@ def test_stale_dark_cache_regenerated_while_native_sibling_preserved(tmp_path: P
 
     # Registered native dark SVG was preserved verbatim
     assert (out_imgs / "native-dark.svg").read_text(encoding="utf-8") == native_dark_sentinel
+
+
+def test_epub_auto_embeds_bundled_fonts_filters_woff2_and_respects_opt_out(tmp_path: Path) -> None:
+    from io import StringIO
+
+    fdir = tmp_path / "epub_fonts"
+    fdir.mkdir()
+    for fname in ("EpSans-Regular.ttf", "EpSans-Bold.ttf", "EpSans-Extra.woff2"):
+        (fdir / fname).write_bytes(b"FONT")
+
+    # 1) Brand with bundled fonts and omitted epub_options['embed_fonts'] auto-embeds TTFs and skips woff2;
+    #    late-loaded via epub_theme="doxtr_epub_core" without listing extension first.
+    src1 = tmp_path / "src_auto"
+    out1 = tmp_path / "out_auto"
+    src1.mkdir()
+    (src1 / "conf.py").write_text(
+        f"""
+from doxtr_theme_core import ColorPalette, FontSpec, ThemeSpec, register_brand_theme
+
+project = "Auto Embed EPUB"
+extensions = []
+epub_theme = "doxtr_epub_core"
+epub_basename = "auto_embed"
+doxtr_theme_brand = "epub_auto_font_brand"
+
+register_brand_theme(
+    ThemeSpec(
+        name="epub_auto_font_brand",
+        light=ColorPalette(primary="#183060", page="#FFFFFF"),
+        fonts=FontSpec(
+            css_body_stack="'EpSans', serif",
+            css_heading_stack="'EpSans', serif",
+            css_mono_stack="ui-monospace, monospace",
+            registered_families={{
+                "EpSans": {{
+                    "dir": {str(fdir)!r},
+                    "upright": "EpSans-Regular.ttf",
+                    "bold": "EpSans-Bold.ttf",
+                    "extra_faces": [
+                        {{"file": "EpSans-Extra.woff2", "weight": 600, "style": "normal"}},
+                    ],
+                }}
+            }},
+        ),
+    )
+)
+""",
+        encoding="utf-8",
+    )
+    (src1 / "index.rst").write_text("Auto Embed\n==========\n\nBody.\n", encoding="utf-8")
+    warn1 = StringIO()
+    app1 = Sphinx(str(src1), str(src1), str(out1), str(tmp_path / "dt_auto"), buildername="epub", warning=warn1)
+    assert app1.config.doxtr_epub_embed_fonts is True
+    app1.build()
+    archive1 = _validate_epub_archive(out1 / "auto_embed.epub")
+    assert "_static/fonts/EpSans-Regular.ttf" in archive1
+    assert "_static/fonts/EpSans-Bold.ttf" in archive1
+    assert "_static/fonts/EpSans-Extra.woff2" not in archive1
+    tokens1 = archive1["_static/doxtr-epub-tokens.css"].decode("utf-8")
+    assert "EpSans-Regular.ttf" in tokens1
+    assert "EpSans-Extra.woff2" not in tokens1
+
+    # 2) Explicit user doxtr_epub_embed_fonts = False opts out cleanly
+    src2 = tmp_path / "src_optout"
+    out2 = tmp_path / "out_optout"
+    src2.mkdir()
+    (src2 / "conf.py").write_text(
+        f"""
+from doxtr_theme_core import ColorPalette, FontSpec, ThemeSpec, register_brand_theme
+
+project = "OptOut EPUB"
+extensions = ["doxtr_epub_theme_core"]
+epub_theme = "doxtr_epub_core"
+epub_basename = "optout"
+doxtr_theme_brand = "epub_auto_font_brand_2"
+doxtr_epub_embed_fonts = False
+
+register_brand_theme(
+    ThemeSpec(
+        name="epub_auto_font_brand_2",
+        light=ColorPalette(primary="#183060", page="#FFFFFF"),
+        fonts=FontSpec(
+            css_body_stack="'EpSans', serif",
+            registered_families={{
+                "EpSans": {{"dir": {str(fdir)!r}, "upright": "EpSans-Regular.ttf"}}
+            }},
+        ),
+    )
+)
+""",
+        encoding="utf-8",
+    )
+    (src2 / "index.rst").write_text("Opt Out\n=======\n\nBody.\n", encoding="utf-8")
+    app2 = Sphinx(str(src2), str(src2), str(out2), str(tmp_path / "dt_optout"), buildername="epub")
+    assert app2.config.doxtr_epub_embed_fonts is False
+    app2.build()
+    archive2 = _validate_epub_archive(out2 / "optout.epub")
+    assert not any(n.startswith("_static/fonts/") for n in archive2)
+
+    # 3) Explicit embed_fonts=True on a brand missing custom CSS fonts emits a warning
+    src3 = tmp_path / "src_warn"
+    out3 = tmp_path / "out_warn"
+    src3.mkdir()
+    (src3 / "conf.py").write_text(
+        """
+from doxtr_theme_core import ColorPalette, FontSpec, ThemeSpec, register_brand_theme
+
+project = "Warn EPUB"
+extensions = ["doxtr_epub_theme_core"]
+epub_theme = "doxtr_epub_core"
+epub_basename = "warn_epub"
+doxtr_theme_brand = "epub_warn_font_brand"
+doxtr_epub_embed_fonts = True
+
+register_brand_theme(
+    ThemeSpec(
+        name="epub_warn_font_brand",
+        light=ColorPalette(primary="#183060", page="#FFFFFF"),
+        fonts=FontSpec(css_body_stack="'MissingEpubFont', serif"),
+    )
+)
+""",
+        encoding="utf-8",
+    )
+    (src3 / "index.rst").write_text("Warn EPUB\n=========\n\nBody.\n", encoding="utf-8")
+    warn3 = StringIO()
+    Sphinx(str(src3), str(src3), str(out3), str(tmp_path / "dt_warn"), buildername="epub", warning=warn3).build()
+    assert "MissingEpubFont" in warn3.getvalue()
