@@ -277,7 +277,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.5.0"
+    assert __version__ == "0.5.1"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -1056,3 +1056,23 @@ Root
     hinted_txt = cal_file.read_text(encoding="utf-8")
     assert hinted_txt.count("doxtr-epub-table-hint") == 1
     assert '<table class="docutils"><tr><td>data</td></tr></table>\n<p class="doxtr-epub-table-hint">Tap table to zoom</p>' in hinted_txt
+
+
+def test_epub_core_inline_verbatim_single_box_not_span_pre(tmp_path: Path) -> None:
+    core_css = (
+        Path(__file__).resolve().parent.parent
+        / "doxtr_epub_theme_core"
+        / "static"
+        / "doxtr-epub-core.css"
+    ).read_text(encoding="utf-8")
+    assert "code.literal, span.pre" not in core_css
+    assert re.search(
+        r"span\.pre,\s*code\s+span\.pre,\s*code\.literal\s+span\.pre\s*\{[^}]*border:\s*none[^}]*padding:\s*0",
+        core_css,
+        re.S,
+    )
+    assert re.search(r"code\.literal,\s*:not\(pre\)\s*>\s*code\s*\{", core_css)
+    assert re.search(r'body\.doxtr-scheme-dark\s+code\.literal', core_css)
+    assert re.search(r'__ibooks_internal_theme\*="Night"\]\s+body\.doxtr-scheme-auto\s+code\.literal', core_css)
+    for forbidden in ("light-dark(", "color-mix(", ":has("):
+        assert forbidden not in core_css

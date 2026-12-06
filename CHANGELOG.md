@@ -2,6 +2,12 @@
 
 All notable changes to `doxtr-epub-theme-core` will be documented here.
 
+## [0.5.1] - 2026-12-06
+
+### Fixed
+
+- **Single-box inline verbatim styling (`code.literal` without `span.pre`).** Removed `span.pre` from the bordered/padded `code.literal` selector and added an explicit `span.pre` box reset so Sphinx `` ``literal`` `` spans render as a single clean pill instead of nested triple/empty boxes, with light/dark and Apple Books fallbacks and transparent overrides in headings, links, captions, and fenced code blocks.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added & Fixed
