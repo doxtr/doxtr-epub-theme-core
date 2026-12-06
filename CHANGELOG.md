@@ -2,6 +2,16 @@
 
 All notable changes to `doxtr-epub-theme-core` will be documented here.
 
+## [0.4.3] - 2026-12-06
+
+### Updated
+
+- Rebuilt theme preview EPUB3 and light/dark screenshots against Doxamples v1.3.0 and `doxtr-secops` v0.1.2.
+
+## [0.4.2] - 2026-12-03
+
+- Bundled theme web-font auto-embedding, EPUB extension filtering, and late-load option fixes.
+
 ## [0.4.1] - 2026-12-03
 
 ### Updated
