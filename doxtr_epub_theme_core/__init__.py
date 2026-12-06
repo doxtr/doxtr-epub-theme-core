@@ -24,8 +24,19 @@ from doxtr_theme_core import (
     validate_font_files,
 )
 
-from .cover import build_cover_svg_from_config
+from .cover import (
+    build_cover_png_from_config,
+    build_cover_svg_from_config,
+    has_distinct_dark_title_page,
+    sample_png_corner_hex,
+)
 from .images import collect_epub_image_opt_outs, process_epub_theme_images
+from .postprocess import (
+    inject_epub_table_hints,
+    patch_content_opf,
+    strip_external_absolute_stylesheets,
+    transform_epub_part_dividers,
+)
 from .tokens import (
     generate_epub_needs_css,
     generate_epub_tokens_css,
@@ -33,7 +44,7 @@ from .tokens import (
     rewrite_epub_pygments_css,
 )
 
-__version__ = "0.4.3"
+__version__ = "0.5.0"
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +103,7 @@ def _resolve_brand_cover_icon(app: Any, spec: Any, scheme: str) -> Path | None:
         return None
 
 
-def _write_cover_svg(
+def _write_cover_assets(
     app: Any,
     light_palette: dict[str, str],
     dark_palette: dict[str, str],
@@ -110,17 +121,46 @@ def _write_cover_svg(
     static_dir.mkdir(parents=True, exist_ok=True)
     if spec is None:
         spec = get_active_theme(app.config) or DEFAULT_CORE_THEME_SPEC
+    confdir = getattr(app, "confdir", None)
     cover_icon = _resolve_brand_cover_icon(app, spec, scheme)
-    svg_text = build_cover_svg_from_config(
+
+    png_bytes, cov_w, cov_h = build_cover_png_from_config(
         app.config,
         light_palette,
         dark_palette,
         scheme=scheme,
+        confdir=confdir,
         icon_path=cover_icon,
         wcag_level=wcag_level,
         spec=spec,
     )
-    (static_dir / "doxtr-epub-cover.svg").write_text(svg_text, encoding="utf-8")
+    (static_dir / "doxtr-epub-cover.png").write_bytes(png_bytes)
+    app._doxtr_epub_cover_dims = (cov_w, cov_h)
+    app._doxtr_epub_cover_bg = sample_png_corner_hex(png_bytes)
+
+    dark_cover_href: str | None = None
+    dark_cover_bg: str | None = None
+    if scheme == "auto" and has_distinct_dark_title_page(app.config, confdir=confdir):
+        dark_bytes, _, _ = build_cover_png_from_config(
+            app.config,
+            light_palette,
+            dark_palette,
+            scheme=scheme,
+            confdir=confdir,
+            icon_path=_resolve_brand_cover_icon(app, spec, "dark"),
+            wcag_level=wcag_level,
+            spec=spec,
+            force_dark=True,
+        )
+        (static_dir / "doxtr-epub-cover-dark.png").write_bytes(dark_bytes)
+        dark_cover_href = "_static/doxtr-epub-cover-dark.png"
+        dark_cover_bg = sample_png_corner_hex(dark_bytes)
+    app._doxtr_epub_cover_dark_href = dark_cover_href
+    app._doxtr_epub_cover_dark_bg = dark_cover_bg
+
+    stale_svg = static_dir / "doxtr-epub-cover.svg"
+    if stale_svg.is_file():
+        stale_svg.unlink()
 
 
 def _finalize_epub_assets(app: Any) -> None:
@@ -221,7 +261,17 @@ def _finalize_epub_assets(app: Any) -> None:
             )
 
     process_epub_theme_images(app, dark_pal, scheme=scheme)
-    _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level, spec=spec)
+    transform_epub_part_dividers(
+        app,
+        light_pal,
+        dark_pal,
+        scheme=scheme,
+        wcag_level=wcag_level,
+        spec=spec,
+    )
+    inject_epub_table_hints(app, outdir)
+    strip_external_absolute_stylesheets(outdir)
+    _write_cover_assets(app, light_pal, dark_pal, scheme, wcag_level, spec=spec)
 
 
 def _inherit_html_translation_handlers(app: Any) -> None:
@@ -323,10 +373,26 @@ def _on_builder_inited(app: Any) -> None:
     app._doxtr_epub_owns_cover = False
     if getattr(app.config, "doxtr_epub_auto_cover", True) and not getattr(app.config, "epub_cover", None):
         app._doxtr_epub_owns_cover = True
-        app.config.epub_cover = ("_static/doxtr-epub-cover.svg", "epub-cover.html")
-        _write_cover_svg(app, light_pal, dark_pal, scheme, wcag_level, spec=spec)
+        app.config.epub_cover = ("_static/doxtr-epub-cover.png", "epub-cover.html")
+        _write_cover_assets(app, light_pal, dark_pal, scheme, wcag_level, spec=spec)
 
     builder = app.builder
+    if not getattr(builder, "_doxtr_epub_wrapped_build_content", False) and hasattr(builder, "build_content"):
+        orig_build_content = builder.build_content
+
+        def _wrapped_build_content() -> Any:
+            res = orig_build_content()
+            try:
+                cov = getattr(app.config, "epub_cover", None)
+                cov_href = cov[0] if isinstance(cov, (tuple, list)) and cov else None
+                patch_content_opf(Path(app.outdir), cov_href)
+            except Exception as exc:  # pragma: no cover - defensive build guard
+                logger.warning("[Doxtr EPUB Core] Failed patching content.opf properties: %s", exc)
+            return res
+
+        builder.build_content = _wrapped_build_content
+        builder._doxtr_epub_wrapped_build_content = True
+
     if not getattr(builder, "_doxtr_epub_wrapped_finish", False):
         orig_handle_finish = builder.handle_finish
 
@@ -381,6 +447,12 @@ def _inject_epub_page_context(
     if isinstance(html_tag, str) and html_tag.strip():
         context["html_tag"] = _add_ibooks_custom_text_class(html_tag)
 
+    cov_w, cov_h = getattr(app, "_doxtr_epub_cover_dims", (1240, 1754))
+    context["doxtr_epub_cover_width"] = cov_w
+    context["doxtr_epub_cover_height"] = cov_h
+    context["doxtr_epub_cover_dark_image"] = getattr(app, "_doxtr_epub_cover_dark_href", None)
+    context["doxtr_epub_cover_bg"] = getattr(app, "_doxtr_epub_cover_bg", "#14121D")
+    context["doxtr_epub_cover_dark_bg"] = getattr(app, "_doxtr_epub_cover_dark_bg", None)
     context["doxtr_color_scheme"] = scheme
     context["doxtr_active_brand"] = spec.name
     context["doxtr_brand"] = spec.branding
@@ -398,6 +470,14 @@ def setup(app: Any) -> dict[str, Any]:
     add_config_value_if_missing(app, "doxtr_epub_embed_fonts", False, "env")
     add_config_value_if_missing(app, "doxtr_epub_auto_cover", True, "env")
     add_config_value_if_missing(app, "doxtr_epub_cover_style", {}, "env")
+    add_config_value_if_missing(app, "doxtr_title_page", {}, "env")
+    add_config_value_if_missing(app, "doxtr_parts", {}, "env")
+    add_config_value_if_missing(
+        app,
+        "doxtr_epub_table_hint",
+        "Tip: Tap or double-tap the table to view it full-screen.",
+        "env",
+    )
 
     app.add_html_theme("doxtr_epub_core", str(THEME_DIR))
     app.add_html_theme("doxtr_epub_theme_core", str(THEME_DIR))

@@ -2,6 +2,15 @@
 
 All notable changes to `doxtr-epub-theme-core` will be documented here.
 
+## [0.5.0] - 2026-12-06
+
+### Added & Fixed
+
+- **Title-page EPUB3 bookshelf covers (`cover-image` PNG + zero-margin SVG wrapper).** Render paired light/dark raster PNG covers from `doxtr_title_page` artwork with corner-matched page backgrounds, overlay typography, and explicit `properties="cover-image"` OPF metadata for Apple Books.
+- **Full-screen layered SVG section dividers (`doxtr_parts` / `.dox-part-hero`).** Convert part divider hero blocks into full-viewport edge-to-edge layered SVGs with WCAG-checked contrast and hidden `<h1>` anchors.
+- **Apple Books dark-mode table header contrast & tap-to-view hints.** Style `table.docutils`, `table.doto-table`, `table.doto-archive-table`, `table.doxtr-secops-summary-table`, and `sphinx-needs` table headers with explicit `-webkit-text-fill-color` rules and append subtle interactive full-screen viewing hints via `doxtr_epub_table_hint`.
+- **Strip broken external FontAwesome stylesheet links.** Remove unreachable absolute local FontAwesome `<link>` tags from EPUB XHTML documents.
+
 ## [0.4.3] - 2026-12-06
 
 ### Updated

@@ -153,6 +153,7 @@ def _img_hide_rule(role: str, prefixes: tuple[str, ...] = ("",)) -> str:
             [
                 f"{pref}.doxtr-img-{role}",
                 f"{pref}img.doxtr-img-{role}",
+                f"{pref}svg.doxtr-img-{role}",
                 f"{pref}object.doxtr-img-{role}",
                 f"{pref}p.doxtr-img-{role}",
                 f"{pref}div.doxtr-img-{role}",
@@ -177,6 +178,7 @@ def _img_show_rules(role: str, prefixes: tuple[str, ...] = ("",)) -> str:
             [
                 f"{pref}p.doxtr-img-{role}",
                 f"{pref}div.doxtr-img-{role}",
+                f"{pref}svg.doxtr-img-{role}",
                 f"{pref}img.align-center.doxtr-img-{role}",
                 f"{pref}img.align-default.doxtr-img-{role}",
                 f"{pref}object.align-center.doxtr-img-{role}",

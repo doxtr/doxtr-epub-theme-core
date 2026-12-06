@@ -277,7 +277,7 @@ def _validate_epub_archive(epub_path: Path) -> dict[str, bytes]:
 
 
 def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
-    assert __version__ == "0.4.3"
+    assert __version__ == "0.5.0"
     for idx, (scheme, embed) in enumerate((("auto", True), ("light", False), ("dark", False))):
         src = tmp_path / f"src_{scheme}_{idx}"
         out = tmp_path / f"out_{scheme}_{idx}"
@@ -311,7 +311,7 @@ def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
         archive = _validate_epub_archive(out / "sample.epub")
         assert "_static/doxtr-epub-tokens.css" in archive
         assert "_static/doxtr-epub-core.css" in archive
-        assert "_static/doxtr-epub-cover.svg" in archive
+        assert "_static/doxtr-epub-cover.png" in archive
         assert "epub-cover.xhtml" in archive
         assert "_static/doxtr-core.js" not in archive
         assert "_static/doxtr-core.css" not in archive
@@ -319,7 +319,9 @@ def test_sphinx_epub_build_all_schemes(tmp_path: Path) -> None:
         opf = archive["content.opf"].decode("utf-8")
         assert "doxtr-epub-tokens.css" in opf
         assert "doxtr-epub-core.css" in opf
-        assert "doxtr-epub-cover.svg" in opf
+        assert "doxtr-epub-cover.png" in opf
+        assert 'properties="cover-image"' in opf
+        assert 'properties="svg"' in opf
 
         tokens = archive["_static/doxtr-epub-tokens.css"].decode("utf-8")
         assert "light-dark(" not in tokens
@@ -862,3 +864,195 @@ register_brand_theme(
     warn3 = StringIO()
     Sphinx(str(src3), str(src3), str(out3), str(tmp_path / "dt_warn"), buildername="epub", warning=warn3).build()
     assert "MissingEpubFont" in warn3.getvalue()
+
+
+def test_title_page_cover_png_and_dual_dark_cover(tmp_path: Path) -> None:
+    from io import BytesIO
+
+    src = tmp_path / "tp_src"
+    out = tmp_path / "tp_out"
+    (src / "assets").mkdir(parents=True)
+    Image.new("RGB", (1240, 1754), (250, 248, 252)).save(src / "assets" / "bg_light.png")
+    Image.new("RGB", (1240, 1754), (17, 16, 21)).save(src / "assets" / "bg_dark.png")
+
+    (src / "conf.py").write_text(
+        """
+project = "Title Page Book"
+author = "Doxtr Team"
+release = "1.2.3"
+extensions = ["doxtr_epub_theme_core"]
+epub_theme = "doxtr_epub_core"
+epub_basename = "tp_book"
+doxtr_color_scheme = "auto"
+doxtr_title_page = {
+    "light": {
+        "background_image": "assets/bg_light.png",
+        "page_color": "dd:primary",
+        "color_opacity": "0.15",
+        "subtitle": "EPUB Edition",
+    },
+    "dark": {
+        "background_image": "assets/bg_dark.png",
+        "page_color": "dd:primary",
+        "color_opacity": "0.18",
+        "subtitle": "EPUB Night Edition",
+    },
+}
+""",
+        encoding="utf-8",
+    )
+    (src / "index.rst").write_text("Home\n====\n\nWelcome.\n", encoding="utf-8")
+    Sphinx(str(src), str(src), str(out), str(tmp_path / "tp_dt"), buildername="epub").build()
+
+    arch = _validate_epub_archive(out / "tp_book.epub")
+    assert "_static/doxtr-epub-cover.png" in arch
+    assert "_static/doxtr-epub-cover-dark.png" in arch
+    with Image.open(BytesIO(arch["_static/doxtr-epub-cover.png"])) as im:
+        assert im.size == (1240, 1754)
+    with Image.open(BytesIO(arch["_static/doxtr-epub-cover-dark.png"])) as im_d:
+        assert im_d.size == (1240, 1754)
+
+    cov_xhtml = arch["epub-cover.xhtml"].decode("utf-8")
+    assert "doxtr-epub-cover.png" in cov_xhtml
+    assert "doxtr-epub-cover-dark.png" in cov_xhtml
+    assert "doxtr-img-light" in cov_xhtml
+    assert "doxtr-img-dark" in cov_xhtml
+    opf = arch["content.opf"].decode("utf-8")
+    assert re.search(r'href="_static/doxtr-epub-cover\.png"[^>]*properties="cover-image"', opf)
+    assert re.search(r'href="epub-cover\.xhtml"[^>]*properties="[^"]*\bsvg\b', opf)
+
+
+def test_fullscreen_part_dividers_and_table_hints_and_link_strip(tmp_path: Path) -> None:
+    from doxtr_epub_theme_core.postprocess import strip_external_absolute_stylesheets
+
+    src = tmp_path / "part_src"
+    out = tmp_path / "part_out"
+    (src / "assets" / "parts").mkdir(parents=True)
+    Image.new("RGB", (1240, 1754), (245, 247, 250)).save(src / "assets" / "parts" / "p1.png")
+    Image.new("RGB", (1240, 1754), (20, 22, 32)).save(src / "assets" / "parts" / "p1_dark.png")
+    Image.new("RGB", (1240, 1754), (245, 247, 250)).save(src / "assets" / "parts" / "p2.png")
+
+    (src / "conf.py").write_text(
+        """
+project = "Parts & Tables Book"
+author = "Doxtr"
+extensions = ["doxtr_epub_theme_core"]
+epub_theme = "doxtr_epub_core"
+epub_basename = "parts_book"
+doxtr_color_scheme = "auto"
+doxtr_parts = {
+    "light": {1: {"image": "assets/parts/p1.png"}, 2: {"image": "assets/parts/p2.png"}},
+    "dark": {1: {"image": "assets/parts/p1_dark.png"}},
+}
+""",
+        encoding="utf-8",
+    )
+    (src / "part1.rst").write_text(
+        """
+Doxtr Guide
+===========
+
+.. image:: assets/parts/p1.png
+   :alt: Part 1 panda
+   :class: dox-part-hero
+
+Introductory paragraph for Part I.
+
+.. list-table:: Data Table
+   :header-rows: 1
+
+   * - Column A
+     - Column B
+   * - Value 1
+     - Value 2
+""",
+        encoding="utf-8",
+    )
+    (src / "part2.rst").write_text(
+        """
+Advanced Reference
+==================
+
+Configured via doxtr_parts only.
+""",
+        encoding="utf-8",
+    )
+    (src / "index.rst").write_text(
+        """
+Root
+====
+
+.. toctree::
+
+   part1
+   part2
+""",
+        encoding="utf-8",
+    )
+
+    Sphinx(str(src), str(src), str(out), str(tmp_path / "part_dt"), buildername="epub").build()
+    arch = _validate_epub_archive(out / "parts_book.epub")
+
+    p1_xhtml = arch["part1.xhtml"].decode("utf-8")
+    assert "doxtr-epub-part-divider" in p1_xhtml
+    assert "doxtr-epub-part-heading-sr" in p1_xhtml
+    assert "PART I" in p1_xhtml
+    assert "dox-part-hero" not in p1_xhtml
+    assert "doxtr-img-light" in p1_xhtml
+    assert "doxtr-img-dark" in p1_xhtml
+    assert '<p class="doxtr-epub-table-hint">Tip: Tap or double-tap the table to view it full-screen.</p>' in p1_xhtml
+
+    p2_xhtml = arch["part2.xhtml"].decode("utf-8")
+    assert "doxtr-epub-part-divider" in p2_xhtml
+    assert "PART II" in p2_xhtml
+    assert "_images/p2.png" in arch
+
+    opf = arch["content.opf"].decode("utf-8")
+    assert re.search(r'href="part1\.xhtml"[^>]*properties="[^"]*\bsvg\b', opf)
+    assert re.search(r'href="part2\.xhtml"[^>]*properties="[^"]*\bsvg\b', opf)
+
+    core_css = arch["_static/doxtr-epub-core.css"].decode("utf-8")
+    assert "-webkit-text-fill-color:" in core_css
+    assert ".doxtr-tone-ok" in core_css
+    for forbidden in ("light-dark(", "color-mix(", ":has("):
+        assert forbidden not in core_css
+
+    # Host-absolute stylesheet stripping helper
+    sample_dir = tmp_path / "strip_dir"
+    sample_dir.mkdir()
+    sample_file = sample_dir / "page.xhtml"
+    sample_file.write_text(
+        '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head>'
+        '<link rel="stylesheet" href="/opt/venv/all.min.css" />'
+        '<link rel="stylesheet" href="_static/doxtr-epub-core.css" />'
+        "</head><body><p>ok</p></body></html>",
+        encoding="utf-8",
+    )
+    assert strip_external_absolute_stylesheets(sample_dir) == 1
+    stripped = sample_file.read_text(encoding="utf-8")
+    assert "/opt/venv/all.min.css" not in stripped
+    assert "_static/doxtr-epub-core.css" in stripped
+    ET.fromstring(stripped.encode("utf-8"))
+
+    # Disabled hint + skipped layout tables (indextable / doto-calendar-grid)
+    from doxtr_epub_theme_core.postprocess import inject_epub_table_hints
+
+    hint_dir = tmp_path / "hint_dir"
+    hint_dir.mkdir()
+    cal_file = hint_dir / "cal.xhtml"
+    cal_html = (
+        '<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        '<table class="indextable"><tr><td>idx</td></tr></table>'
+        '<table class="doto-calendar-grid"><tr><td>cal</td></tr></table>'
+        '<table class="docutils"><tr><td>data</td></tr></table>'
+        "</body></html>"
+    )
+    cal_file.write_text(cal_html, encoding="utf-8")
+    assert inject_epub_table_hints(SimpleNamespace(config=SimpleNamespace(doxtr_epub_table_hint="")), hint_dir) == 0
+    assert inject_epub_table_hints(
+        SimpleNamespace(config=SimpleNamespace(doxtr_epub_table_hint="Tap table to zoom")),
+        hint_dir,
+    ) == 1
+    hinted_txt = cal_file.read_text(encoding="utf-8")
+    assert hinted_txt.count("doxtr-epub-table-hint") == 1
+    assert '<table class="docutils"><tr><td>data</td></tr></table>\n<p class="doxtr-epub-table-hint">Tap table to zoom</p>' in hinted_txt
